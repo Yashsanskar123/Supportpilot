@@ -1,0 +1,363 @@
+"""Claim-level answer validation (deterministic; an optional LLM verifier handles inferred claims).
+
+The model does not write free text with sprinkled citations. It returns a list of **claims**, each with the
+evidence passages it relies on. Every claim is then checked on its own:
+
+1. sources      - at least one source number that exists in the retrieved evidence.
+2. anchoring    - the claim must be supported by ONE sentence (or two adjacent prose sentences) of a cited
+                  passage, not by words scattered across a passage or across several passages. This is what
+                  stops "liquid damage is not covered by warranty" + "refunds take 5-7 days" from becoming
+                  "no refund for liquid damage". The sentence's section heading counts as context.
+3. numbers      - every figure in the claim appears in the anchoring sentence (or in the customer's question).
+4. polarity     - a "stated" claim and its sentence agree on negation ("not covered" vs "covered").
+5. inference    - claims marked "derived" must also be confirmed by a verifier (see ``agents.nodes.validate``).
+
+The customer-visible answer is then *composed from the claims that passed*, with canonical ``[n]`` markers
+numbered by first appearance. Citation markers can therefore never be malformed, and each citation carries
+the exact sentence that supports it.
+
+These are heuristics: they catch unsupported figures, cross-policy conflation, forged citations and wholesale
+fabrication, but cannot prove that every sentence is entailed. See docs/architecture.md.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.rag.citations import build_citation, normalize_markers, strip_markdown
+from app.rag.reranking import tokenize
+from app.rag.spans import candidate_spans, split_spans
+from app.rag.types import Citation, RetrievedChunk
+
+MIN_CLAIM_COVERAGE = 0.6  # share of a stated claim's content words found in its anchoring sentence
+MIN_DERIVED_COVERAGE = 0.4  # looser anchor for inferred claims, which the verifier must additionally confirm
+MAX_GAP_CHARS = 400
+MIN_CLAIM_TERMS = 2  # a claim needs at least this many content words (or a figure); a bare heading is not a statement
+FILLER_MAX_TERMS = 2  # an uncited fragment with this few content words is chit-chat, not a claim
+
+_MARKER = re.compile(r"\[(\d{1,3})\]")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NEGATION = re.compile(
+    r"\b(?:not|no|never|cannot|without|none|neither|nor|excluded|excludes|ineligible|unable)\b|n['’]t\b", re.IGNORECASE
+)
+_NUMBER_WORDS = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8",
+    "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "twenty": "20", "thirty": "30", "sixty": "60",
+    "ninety": "90",
+}
+_STOP = frozenset(
+    """that this with from have will your you our are can not but they their there been were would
+    could should about which what when where also than then them into more some such only other
+    these those very just like please thank thanks sorry help does done make made any all""".split()
+)
+_LEAK = re.compile(
+    r"(<\s*/?\s*evidence|system prompt|my instructions|api[\s_-]?key|gsk_[A-Za-z0-9]{8,})", re.IGNORECASE
+)
+
+
+# ------------------------------------------------------------------------------------------ data types
+@dataclass
+class Claim:
+    text: str
+    sources: list[int]  # evidence numbers (1-based positions in the evidence list)
+    basis: str = "stated"  # "stated": written in the passage; "derived": a direct consequence of it
+
+
+@dataclass
+class ClaimCheck:
+    claim: Claim
+    passed: bool = True
+    issues: list[str] = field(default_factory=list)
+    coverage: float = 0.0
+    anchor_source: int | None = None
+    anchor_span: str | None = None
+    supporting: dict[int, str] = field(default_factory=dict)  # evidence number -> supporting sentence
+    needs_verification: bool = False
+    verdict: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "text": self.claim.text,
+            "basis": self.claim.basis,
+            "sources": self.claim.sources,
+            "passed": self.passed,
+            "issues": self.issues,
+            "coverage": round(self.coverage, 3),
+            "supporting_sentence": self.anchor_span,
+            "verifier": self.verdict,
+        }
+
+
+@dataclass
+class ValidationResult:
+    passed: bool
+    answer: str
+    citations: list[Citation] = field(default_factory=list)
+    checks: dict[str, object] = field(default_factory=dict)
+    issues: list[str] = field(default_factory=list)
+    claim_checks: list[ClaimCheck] = field(default_factory=list)
+    gap: str | None = None
+
+
+# --------------------------------------------------------------------------------------- text helpers
+def _canon(number: str) -> str:
+    """Canonical numeric form so "75", "75.00" and "1,200" / "1200" compare equal."""
+    raw = number.replace(",", "")
+    try:
+        return f"{float(raw):g}"
+    except ValueError:
+        return raw
+
+
+def _numbers(text: str) -> set[str]:
+    text = _MARKER.sub("", text)
+    found = {_canon(n) for n in _NUMBER.findall(text)}
+    found |= {_NUMBER_WORDS[w] for w in tokenize(text) if w in _NUMBER_WORDS}
+    return found
+
+
+def _content_prefixes(text: str) -> set[str]:
+    return {
+        t[:5]
+        for t in tokenize(_MARKER.sub("", text))
+        if len(t) > 3 and t not in _STOP and not t.isdigit() and t not in _NUMBER_WORDS
+    }
+
+
+def _clean(text: str) -> str:
+    text = normalize_markers(strip_markdown(text))
+    text = re.sub(r"\s+", " ", _MARKER.sub("", text)).strip()
+    return re.sub(r"\s+([.,;:!?])", r"\1", text)  # a removed marker must not leave "delivery ."
+
+
+def _heading_terms(chunk: RetrievedChunk) -> set[str]:
+    return _content_prefixes(chunk.section or "")
+
+
+def _plain(text: str) -> str:
+    return " ".join(tokenize(text))
+
+
+def _is_heading(claim_text: str, chunk: RetrievedChunk) -> bool:
+    """True when the "claim" is just the title of the section it cites (e.g. "Return policy")."""
+    parts = [_plain(p) for p in (chunk.section or "").split(">")]
+    return _plain(claim_text) in {p for p in parts if p}
+
+
+def _coverage(claim_terms: set[str], span: str, context: set[str]) -> float:
+    if not claim_terms:
+        return 1.0
+    return len(claim_terms & (_content_prefixes(span) | context)) / len(claim_terms)
+
+
+# ---------------------------------------------------------------------------------- legacy text parsing
+def claims_from_text(answer: str) -> list[Claim]:
+    """Turns free text with ``[n]`` markers into claims (one per sentence/bullet).
+
+    Used when a model returns a plain ``answer`` instead of structured claims. Uncited fragments that are
+    pure chit-chat ("Hope that helps!") are dropped; any other uncited sentence stays and will fail validation.
+    """
+    text = normalize_markers(strip_markdown(answer or ""))
+    claims: list[Claim] = []
+    for span in split_spans(text):
+        sources = list(dict.fromkeys(int(n) for n in _MARKER.findall(span.text)))
+        body = _clean(span.text)
+        if not body:
+            continue
+        if not sources and len(_content_prefixes(body)) <= FILLER_MAX_TERMS and not _numbers(body):
+            continue
+        claims.append(Claim(body, sources, "stated"))
+    return claims
+
+
+# ------------------------------------------------------------------------------------ claim checking
+def check_claims(claims: list[Claim], evidence: list[RetrievedChunk], question: str = "") -> list[ClaimCheck]:
+    """Deterministic per-claim checks. Does not call any model."""
+    question_numbers = _numbers(question)
+    checks: list[ClaimCheck] = []
+    for claim in claims:
+        text = _clean(claim.text)
+        valid = [n for n in dict.fromkeys(claim.sources) if 1 <= n <= len(evidence)]
+        check = ClaimCheck(Claim(text, valid, "derived" if claim.basis == "derived" else "stated"))
+        checks.append(check)
+        if not text:
+            check.passed = False
+            check.issues.append("Empty claim.")
+            continue
+        if not valid:
+            check.passed = False
+            check.issues.append("Claim cites no retrieved passage.")
+            continue
+
+        terms = _content_prefixes(text)
+        claim_numbers = _numbers(text)
+        if len(terms) < MIN_CLAIM_TERMS and not claim_numbers:
+            check.passed = False
+            check.issues.append("Too short to be a factual statement.")
+            continue
+        if all(_is_heading(text, evidence[n - 1]) for n in valid):
+            check.passed = False
+            check.issues.append("A section heading is not a statement.")
+            continue
+        derived = check.claim.basis == "derived"
+        floor = MIN_DERIVED_COVERAGE if derived else MIN_CLAIM_COVERAGE
+
+        best: tuple[float, int, str] | None = None
+        for n in valid:
+            chunk = evidence[n - 1]
+            context = _heading_terms(chunk)
+            top: tuple[float, str] | None = None
+            for span in candidate_spans(chunk.text):
+                cov = _coverage(terms, span, context)
+                # Prefer higher coverage; on ties prefer the shorter, more specific sentence.
+                if top is None or cov > top[0] or (cov == top[0] and len(span) < len(top[1])):
+                    top = (cov, span)
+            if top is None:
+                continue
+            if top[0] >= floor:
+                check.supporting[n] = top[1]
+            if best is None or top[0] > best[0]:
+                best = (top[0], n, top[1])
+
+        if best is None:
+            check.passed = False
+            check.issues.append("Cited passages are empty.")
+            continue
+        check.coverage, check.anchor_source, check.anchor_span = best
+
+        if check.coverage < floor:
+            check.passed = False
+            check.issues.append(
+                "No single sentence in the cited passages supports this claim; it may combine facts from "
+                "different policies or add information the documents do not state."
+            )
+            continue
+
+        missing = sorted(n for n in claim_numbers if n not in _numbers(best[2]) | question_numbers)
+        if missing:
+            check.passed = False
+            check.issues.append(f"Figures not in the supporting sentence: {', '.join(missing)}.")
+            continue
+
+        if not derived and bool(_NEGATION.search(text)) != bool(_NEGATION.search(best[2])):
+            check.passed = False
+            check.issues.append("The claim and its supporting sentence disagree on negation.")
+            continue
+
+        check.needs_verification = derived
+    return checks
+
+
+# ------------------------------------------------------------------------------------------ finalize
+def _display_marker_text(text: str, numbers: list[int]) -> str:
+    marks = "".join(f"[{n}]" for n in numbers)
+    if text and text[-1] in ".!?":
+        return f"{text[:-1]} {marks}{text[-1]}"
+    return f"{text} {marks}"
+
+
+def finalize(
+    checks: list[ClaimCheck],
+    evidence: list[RetrievedChunk],
+    *,
+    gap: str | None = None,
+    question: str = "",
+    verdicts: dict[int, str] | None = None,
+    verification_enabled: bool = True,
+) -> ValidationResult:
+    """Applies verifier verdicts, then composes the answer text and citations from the passing claims."""
+    issues: list[str] = []
+    verdicts = verdicts or {}
+    for i, check in enumerate(checks):
+        if not (check.passed and check.needs_verification):
+            continue
+        verdict = verdicts.get(i)
+        check.verdict = verdict
+        if not verification_enabled:
+            check.passed = False
+            check.issues.append("Inferred claims are not allowed because claim verification is disabled.")
+        elif verdict not in ("explicit", "entailed"):
+            check.passed = False
+            check.issues.append(
+                "The inference could not be verified from the passage." if verdict is None
+                else "The passage does not establish this conclusion; it is not stated and not a direct consequence."
+            )
+
+    gap_text = _clean(gap or "") or None
+    gap_issues: list[str] = []
+    if gap_text:
+        if len(gap_text) > MAX_GAP_CHARS:
+            gap_issues.append("The 'not specified' note is too long.")
+        extra = sorted(n for n in _numbers(gap_text) if n not in _numbers(question))
+        if extra:
+            gap_issues.append(f"The 'not specified' note contains figures that no document supports: {', '.join(extra)}.")
+
+    failed = [c for c in checks if not c.passed]
+    for c in failed:
+        issues.append(f"“{c.claim.text}” — {' '.join(c.issues)}")
+    issues.extend(gap_issues)
+
+    all_text = " ".join([c.claim.text for c in checks] + ([gap_text] if gap_text else []))
+    leaked = bool(_LEAK.search(all_text))
+    if leaked:
+        issues.append("Answer contains internal prompt/secret-like content.")
+
+    passing = [c for c in checks if c.passed]
+    if not checks:
+        issues.append("Answer contains no claims.")
+
+    checks_summary: dict[str, object] = {
+        "claims_checked": len(checks),
+        "claims_failed": len(failed),
+        "has_valid_citation": any(c.claim.sources for c in passing),
+        "min_claim_coverage": MIN_CLAIM_COVERAGE,
+        "no_leakage": not leaked,
+        "claims": [c.to_dict() for c in checks],
+    }
+    result = ValidationResult(
+        passed=not issues, answer="", checks=checks_summary, issues=issues, claim_checks=checks, gap=gap_text
+    )
+    if not result.passed:
+        return result
+
+    # Compose: number citations by first appearance so they are stable, contiguous and in reading order.
+    display: dict[int, int] = {}
+    highlights: dict[int, list[str]] = {}
+    sentences: list[str] = []
+    for c in passing:
+        shown = [n for n in c.claim.sources if n in c.supporting] or ([c.anchor_source] if c.anchor_source else [])
+        numbers: list[int] = []
+        for n in shown:
+            display.setdefault(n, len(display) + 1)
+            numbers.append(display[n])
+            span = c.supporting.get(n) or c.anchor_span
+            if span and span not in highlights.setdefault(n, []):
+                highlights[n].append(span)
+        sentences.append(_display_marker_text(c.claim.text, sorted(set(numbers))))
+    body = " ".join(sentences)
+    result.answer = f"{body}\n\n{gap_text}" if gap_text else body
+    result.citations = [
+        build_citation(shown_no, evidence[n - 1], highlights.get(n))
+        for n, shown_no in sorted(display.items(), key=lambda kv: kv[1])
+    ]
+    return result
+
+
+def validate_draft(
+    claims: list[Claim],
+    evidence: list[RetrievedChunk],
+    *,
+    gap: str | None = None,
+    question: str = "",
+    verdicts: dict[int, str] | None = None,
+    verification_enabled: bool = True,
+) -> ValidationResult:
+    checks = check_claims(claims, evidence, question)
+    return finalize(checks, evidence, gap=gap, question=question, verdicts=verdicts, verification_enabled=verification_enabled)
+
+
+def validate_answer(answer: str, evidence: list[RetrievedChunk], question: str = "") -> ValidationResult:
+    """Validates a plain-text answer with ``[n]`` markers (parsed into claims first)."""
+    return validate_draft(claims_from_text(answer), evidence, question=question)
