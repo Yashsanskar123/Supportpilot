@@ -2,10 +2,42 @@
 
 from __future__ import annotations
 
+import re
+
 import httpx
 
-from app.core.exceptions import ProviderError
+from app.core.exceptions import ProviderError, RateLimitError
 from app.providers.llm.base import LLMMessage, LLMProvider, LLMResponse, TokenUsage
+
+
+_DURATION = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?")
+
+
+def _parse_duration(text: str) -> float | None:
+    """'7m12.5s' -> 432.5, '8.5s' -> 8.5, '250ms' -> 0.25."""
+    m = _DURATION.fullmatch(text.strip())
+    if not m or not any(m.groups()):
+        return None
+    h, mi, sec, ms = (float(g) if g else 0.0 for g in m.groups())
+    return h * 3600 + mi * 60 + sec + ms / 1000
+
+
+def parse_rate_limit(headers, body_text: str) -> tuple[float | None, bool]:
+    """(seconds to wait, is the per-day quota spent) from a Groq 429 response."""
+    retry_after = None
+    raw = headers.get("retry-after")
+    if raw:
+        try:
+            retry_after = float(raw)
+        except ValueError:
+            retry_after = None
+    hint = re.search(r"try again in ([0-9hms.]+)", body_text)
+    if hint:
+        parsed = _parse_duration(hint.group(1).rstrip("."))
+        if parsed is not None:
+            retry_after = max(retry_after or 0.0, parsed)
+    daily = bool(re.search(r"per day|\bTPD\b|\bRPD\b", body_text))
+    return retry_after, daily
 
 
 class GroqProvider(LLMProvider):
@@ -43,7 +75,14 @@ class GroqProvider(LLMProvider):
         if r.status_code == 401:
             raise ProviderError("Groq rejected the API key (401). Check GROQ_API_KEY.")
         if r.status_code == 429:
-            raise ProviderError("Groq rate limit reached (429). Try again shortly.")
+            retry_after, daily = parse_rate_limit(r.headers, r.text)
+            raise RateLimitError(
+                "Groq daily quota reached (429). It resets within 24 hours, or upgrade the plan / use another model."
+                if daily
+                else "Groq rate limit reached (429). Try again shortly.",
+                retry_after=retry_after,
+                daily_limit=daily,
+            )
         if r.status_code >= 400:
             # Do not echo the full body: it can contain request content.
             raise ProviderError(f"Groq returned HTTP {r.status_code}.")

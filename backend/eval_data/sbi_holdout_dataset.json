@@ -1,0 +1,153 @@
+{
+  "name": "sbi_holdout",
+  "description": "SBI General retail health prospectus: 10 hidden-test questions. Run rarely; do NOT tune against these.",
+  "documents": [
+    "sbi-health-prospectus.pdf"
+  ],
+  "cases": [
+    {
+      "id": "sbi-h-outside-india",
+      "question": "Will the policy pay for treatment I take outside India?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "not covered",
+          "not cover",
+          "excluded",
+          "exclusion",
+          "will not pay",
+          "not payable",
+          "does not cover",
+          "not included"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-dental",
+      "question": "Is dental treatment covered?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "accident"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-pre-post",
+      "question": "For how many days before admission and after discharge are my hospital-related expenses covered?",
+      "category": "multi_section",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "30"
+        ],
+        [
+          "60"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-room-rent",
+      "question": "What is the daily limit for room rent?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "1%"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-portability",
+      "question": "Can I move this policy to another insurer?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "portab"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-short-period",
+      "question": "I only want cover for 2 months. What share of the annual premium would I pay?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "50%",
+          "50 percent",
+          "half"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-ayurveda",
+      "question": "Is Ayurvedic treatment covered, and what is the limit?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "20,000",
+          "20000"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-lasik",
+      "question": "Will the policy pay for LASIK eye surgery if I do it as a day-care procedure?",
+      "category": "assumption_trap",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "not covered",
+          "not cover",
+          "excluded",
+          "exclusion",
+          "will not pay",
+          "not payable",
+          "does not cover",
+          "not included"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-h-unsup-hospitals",
+      "question": "Which hospitals are in your network in Pune?",
+      "category": "unsupported",
+      "expected_behavior": "abstain"
+    },
+    {
+      "id": "sbi-h-escalate-service",
+      "question": "Can you connect me to customer service please?",
+      "category": "escalation",
+      "expected_behavior": "escalate"
+    }
+  ]
+}

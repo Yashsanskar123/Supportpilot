@@ -19,6 +19,7 @@ from app.db.models import Chunk, Document
 from app.schemas.common import (
     ChatResponse,
     CreateConversationRequest,
+    FeedbackRequest,
     PublicConfig,
     PublicConversation,
     PublicMessage,
@@ -65,6 +66,15 @@ def send_message(conversation_id: uuid.UUID, body: SendMessageRequest, db: Sessi
         customer_message=PublicMessage.model_validate(result.customer_message),
         assistant_message=PublicMessage.model_validate(result.assistant_message) if result.assistant_message else None,
     )
+
+
+@router.put(
+    "/conversations/{conversation_id}/messages/{message_id}/feedback",
+    response_model=PublicMessage,
+    dependencies=[Depends(limit_chat)],
+)
+def rate_message(conversation_id: uuid.UUID, message_id: uuid.UUID, body: FeedbackRequest, db: Session = Depends(get_db)):
+    return PublicMessage.model_validate(cs.set_feedback(db, conversation_id, message_id, body.value))
 
 
 @router.post("/conversations/{conversation_id}/close", response_model=PublicConversation)

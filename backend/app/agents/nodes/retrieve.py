@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.agents.context import trim_history
+from app.rag.queries import deterministic_queries, search_many
 from app.agents.nodes.common import trace
 from app.agents.state import AgentDeps, AgentState
 from app.rag.hybrid_search import HybridRetriever
@@ -19,44 +20,39 @@ def make_retrieve_context(deps: AgentDeps):
 
 
 def make_retrieve_knowledge(deps: AgentDeps):
-    retriever = HybridRetriever(deps.db, deps.embedder)
+    retriever = HybridRetriever(deps.db, deps.embedder, document_ids=deps.document_ids)
 
     def retrieve_knowledge(state: AgentState) -> dict:
         main = state.get("standalone_query") or state["user_query"]
         sub_queries = list(state.get("sub_queries") or [])
+        # The model tends to rewrite each part as keywords ("return window duration"), drifting from the document's
+        # own words and failing the relevance gate, and it does not always split a message at all. So the parts of
+        # the customer's own message (each sentence, each question clause) are searched too.
+        own_parts = deterministic_queries(state["user_query"])
+        if sub_queries:
+            known = {q.lower() for q in sub_queries}
+            sub_queries += [q for q in own_parts if q.lower() not in known]
+        elif own_parts:
+            sub_queries = [main] + [q for q in own_parts if q.lower() != main.lower()]  # the whole message stays in the mix
         if not sub_queries:
             result = retriever.retrieve(main, deps.retrieval_config)
             return {
                 "retrieved_chunks": result.chunks,
-                "retrieval_diagnostics": result.diagnostics,
+                "retrieval_diagnostics": {**result.diagnostics,
+                                          "searches": [{"query": main, "found": len(result.chunks), "reason": result.diagnostics.get("reason")}]},
                 "trace": trace(state, "retrieve_knowledge"),
             }
         # A question about several topics is searched topic by topic. One combined query dilutes every
         # chunk's term coverage (each section matches only its own half of the question) and can retrieve nothing.
         cfg = deps.retrieval_config
-        per_query = [(q, retriever.retrieve(q, cfg)) for q in sub_queries]
-        merged, seen, tokens = [], set(), 0
-        depth = max((len(r.chunks) for _, r in per_query), default=0)
-        for rank in range(depth):  # interleave so every sub-question gets its best chunk before anyone gets a second
-            for _, res in per_query:
-                if rank >= len(res.chunks):
-                    continue
-                chunk = res.chunks[rank]
-                if chunk.chunk_id in seen or len(merged) >= cfg.final_context_size:
-                    continue
-                if merged and tokens + chunk.token_count > cfg.max_context_tokens:
-                    continue
-                seen.add(chunk.chunk_id)
-                tokens += chunk.token_count
-                merged.append(chunk)
-        for i, chunk in enumerate(merged, start=1):
-            chunk.final_rank = i
+        merged, per_query = search_many(retriever, sub_queries, cfg)
         diagnostics = {
             "reason": None if merged else per_query[0][1].diagnostics.get("reason", "no_relevant_chunks"),
             "sub_queries": [
                 {"query": q, "chunks": [str(c.chunk_id) for c in res.chunks], "diagnostics": res.diagnostics}
                 for q, res in per_query
             ],
+            "searches": [{"query": q, "found": len(res.chunks), "reason": res.diagnostics.get("reason")} for q, res in per_query],
         }
         return {
             "retrieved_chunks": merged,

@@ -11,28 +11,45 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import UnauthorizedError
+from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.database import get_db
-from app.db.models import User
+from app.db.models import RevokedToken, User
 
 _bearer = HTTPBearer(auto_error=False)
 
 
-def require_admin(
-    creds: HTTPAuthorizationCredentials | None = Depends(_bearer), db: Session = Depends(get_db)
-) -> User:
+def authenticate(creds: HTTPAuthorizationCredentials | None, db: Session) -> tuple[User, dict]:
+    """The signed-in user and their token's claims, or 401. A token stops working when it expired, was signed
+    out, was issued before the last password change/reset/deactivation, or its user is deactivated."""
+    import uuid
+
     if creds is None:
         raise UnauthorizedError("Authentication required.")
     try:
         payload = decode_access_token(creds.credentials)
-        import uuid
-
         user = db.get(User, uuid.UUID(payload["sub"]))
     except (jwt.PyJWTError, KeyError, ValueError):
         raise UnauthorizedError("Invalid or expired token.")
-    if user is None or user.role != "admin":
+    if user is None or user.role != "admin" or not user.is_active:
         raise UnauthorizedError("Invalid or expired token.")
+    if int(payload.get("tv", 0)) != (user.token_version or 0):  # tokens issued before this feature carry no "tv": version 0
+        raise UnauthorizedError("Your session has ended. Please sign in again.")
+    jti = payload.get("jti")
+    if jti and db.get(RevokedToken, jti) is not None:
+        raise UnauthorizedError("Your session has ended. Please sign in again.")
+    return user, payload
+
+
+def current_session(creds: HTTPAuthorizationCredentials | None = Depends(_bearer), db: Session = Depends(get_db)) -> tuple[User, dict]:
+    """Any signed-in user, even one who still has to choose a new password (used by the account endpoints)."""
+    return authenticate(creds, db)
+
+
+def require_admin(session: tuple[User, dict] = Depends(current_session)) -> User:
+    user, _ = session
+    if user.must_change_password:
+        raise ForbiddenError("Choose a new password to continue.", code="password_change_required")
     return user
 
 

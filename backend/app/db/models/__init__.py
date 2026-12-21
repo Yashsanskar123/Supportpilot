@@ -10,7 +10,7 @@ from app.db.models.conversation import (
 from app.db.models.document import Chunk, Document, DocumentStatus
 from app.db.models.evaluation import EvalRun
 from app.db.models.settings import AssistantSettings
-from app.db.models.user import User
+from app.db.models.user import RevokedToken, User
 
 __all__ = [
     "AssistantSettings",
@@ -25,5 +25,6 @@ __all__ = [
     "EvalRun",
     "Message",
     "MessageRole",
+    "RevokedToken",
     "User",
 ]

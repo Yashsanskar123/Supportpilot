@@ -21,6 +21,9 @@ def create_admin(email: str, password: str) -> int:
         user = db.scalar(select(User).where(User.email == email.lower()))
         if user:
             user.password_hash = hash_password(password)
+            user.token_version = (user.token_version or 0) + 1  # sign out any open sessions
+            user.must_change_password = False
+            user.is_active = True  # the way back in if every admin was deactivated
             print(f"Updated password for {email}")
         else:
             db.add(User(email=email.lower(), password_hash=hash_password(password), role="admin"))

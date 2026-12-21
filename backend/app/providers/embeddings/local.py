@@ -11,11 +11,15 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import logging
 import threading
+import time
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ProviderError
 from app.providers.embeddings.base import EmbeddingProvider
+
+logger = logging.getLogger(__name__)
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -99,6 +103,22 @@ def get_embedder() -> EmbeddingProvider:
             if _instance is None:
                 _instance = build_embedder(get_settings())
     return _instance
+
+
+def warm_up_embedder() -> float | None:
+    """Loads the embedding model now instead of on the first customer message (which would wait several seconds).
+
+    Never raises: a failure is logged and the model is simply loaded on first use, as before.
+    Returns the seconds it took, or None if it failed."""
+    started = time.perf_counter()
+    try:
+        get_embedder().embed_query("warm up")
+    except Exception as exc:  # network failure, missing model, wrong dimension...
+        logger.warning("Embedding model warm-up failed (it will load on first use): %s", exc)
+        return None
+    took = time.perf_counter() - started
+    logger.info("Embedding model ready in %.1fs", took)
+    return took
 
 
 def set_embedder(embedder: EmbeddingProvider | None) -> None:

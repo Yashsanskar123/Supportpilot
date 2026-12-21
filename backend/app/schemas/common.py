@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,12 +30,39 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     email: str
+    must_change_password: bool = False
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=1, max_length=200)
+
+
+class CreateUserRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=200)  # a temporary password; the person must change it at first sign-in
+
+
+class ResetPasswordRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class TeamMember(ORM):
+    id: uuid.UUID
+    email: str
+    role: str
+    is_active: bool
+    must_change_password: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+    is_you: bool = False
 
 
 class UserOut(ORM):
     id: uuid.UUID
     email: str
     role: str
+    must_change_password: bool = False
 
 
 # ---- documents
@@ -83,7 +110,12 @@ class PublicMessage(ORM):
     role: str
     content: str
     citations: list[CitationOut] = []
+    feedback: str | None = None
     created_at: datetime
+
+
+class FeedbackRequest(BaseModel):
+    value: Literal["up", "down"] | None = None  # null clears the rating
 
 
 class AdminMessage(PublicMessage):

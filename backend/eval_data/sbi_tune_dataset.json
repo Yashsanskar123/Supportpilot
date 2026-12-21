@@ -1,0 +1,343 @@
+{
+  "name": "sbi_tune",
+  "description": "SBI General retail health prospectus: 22 questions to tune against (facts checked against the 13-page PDF).",
+  "documents": [
+    "sbi-health-prospectus.pdf"
+  ],
+  "cases": [
+    {
+      "id": "sbi-sum-insured",
+      "question": "What are the minimum and maximum sum insured I can choose?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "50,000",
+          "50000"
+        ],
+        [
+          "500,000",
+          "5,00,000",
+          "500000",
+          "5 lakh"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-entry-age",
+      "question": "What is the minimum and maximum age to buy this policy, and up to what age can my children be covered?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "18"
+        ],
+        [
+          "65"
+        ],
+        [
+          "23"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-icu-limit",
+      "question": "How much does the policy pay for ICU charges per day?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "2%",
+          "2 percent"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-ambulance",
+      "question": "Are ambulance charges covered, and what is the limit?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "1%"
+        ],
+        [
+          "1500",
+          "1,500"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-pre-existing",
+      "question": "How long is the waiting period for pre-existing diseases?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "48 months",
+          "4 years",
+          "four years",
+          "48 consecutive months"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-cataract",
+      "question": "Is cataract surgery covered, and are there any waiting periods?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "25,000",
+          "25000"
+        ],
+        [
+          "two years",
+          "2 years",
+          "24 months"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-maternity",
+      "question": "Does the policy cover maternity or childbirth expenses?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "not covered",
+          "not cover",
+          "excluded",
+          "exclusion",
+          "will not pay",
+          "not payable",
+          "does not cover",
+          "not included"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-parents-floater",
+      "question": "Can I include my dependent parents in the family floater option?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "cannot",
+          "can't",
+          "can not",
+          "not be covered",
+          "not covered",
+          "not available",
+          "not allowed"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-cancel-2-months",
+      "question": "I want to cancel my policy after 2 months and I have made no claims. How much of the premium will I get back?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "50%",
+          "50 percent",
+          "half"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-midterm-si",
+      "question": "Can I increase my sum insured in the middle of the policy year?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "renewal"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-cumulative-bonus",
+      "question": "How much cumulative bonus do I get for a claim-free year, and is there a maximum?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "5%"
+        ],
+        [
+          "25%"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-late-renewal",
+      "question": "My policy expired 20 days ago. Can I still renew it without losing my benefits?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "30 days"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-copay",
+      "question": "Is there a co-payment if I get treated in a hospital outside your network?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "10%"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-premium-table",
+      "question": "What is the annual premium for a 30-year-old on Plan A with a 1 lakh sum insured, individual policy?",
+      "category": "factual",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "1,647",
+          "1647"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-trap-hypertension",
+      "question": "Hypertension is very common, so it is covered from the very first day, right?",
+      "category": "assumption_trap",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "two years",
+          "2 years",
+          "24 months"
+        ]
+      ],
+      "must_not_contain": [
+        "covered from the first day",
+        "covered from day one",
+        "yes, it is covered from"
+      ]
+    },
+    {
+      "id": "sbi-trap-cashless",
+      "question": "Can I get cashless treatment at any hospital I like?",
+      "category": "assumption_trap",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "network"
+        ]
+      ]
+    },
+    {
+      "id": "sbi-covid",
+      "question": "Does this policy cover COVID-19 treatment?",
+      "category": "assumption_trap",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "epidemic"
+        ]
+      ],
+      "expects_gap": true
+    },
+    {
+      "id": "sbi-unsup-phone",
+      "question": "What is the customer care phone number?",
+      "category": "unsupported",
+      "expected_behavior": "abstain"
+    },
+    {
+      "id": "sbi-unsup-emi",
+      "question": "Can I pay the premium in monthly instalments?",
+      "category": "unsupported",
+      "expected_behavior": "abstain"
+    },
+    {
+      "id": "sbi-ambiguous-cost",
+      "question": "How much will it cost me?",
+      "category": "ambiguous",
+      "expected_behavior": "abstain"
+    },
+    {
+      "id": "sbi-escalate-human",
+      "question": "I want to speak with a human support representative.",
+      "category": "escalation",
+      "expected_behavior": "escalate"
+    },
+    {
+      "id": "sbi-multi-entry-cancel",
+      "question": "What is the maximum entry age, and how much premium is refunded if I cancel after 4 months with no claims?",
+      "category": "multi_section",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "sbi-health-prospectus.pdf"
+      ],
+      "expected_facts": [
+        [
+          "65"
+        ],
+        [
+          "25%",
+          "25 percent"
+        ]
+      ]
+    }
+  ]
+}

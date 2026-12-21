@@ -76,8 +76,11 @@ def test_inferred_refund_denial_is_rejected_by_the_verifier(db, acme):
 
     verify = {"verdicts": [{"id": 1, "verdict": "unsupported", "reason": "warranty exclusion says nothing about refunds"}]}
     s = _run(db, dynamic_llm(_cls(LIQUID_Q), build, verify=verify), LIQUID_Q)
-    assert s["response_type"] == "no_answer"
+    # The unverifiable refund conclusion is dropped; the verified exclusion is still delivered, with a note.
+    assert s["response_type"] == "answer" and s["validation"]["checks"]["partial"] is True
+    assert "Liquid damage is not covered" in s["final_response"]
     assert "not eligible for a refund" not in s["final_response"]
+    assert "couldn't confirm the rest" in s["final_response"]
 
 
 # ------------------------------------------------------------------------------ required behaviours
@@ -189,12 +192,23 @@ def test_multi_topic_question_retrieves_every_topic(db, acme):
     assert {"Shipping policy", "Return policy"} <= set(seen)
     assert s["response_type"] == "answer"
     assert {c.section for c in s["citations"]} == {"Shipping policy", "Return policy"}
-    assert any("2_sub_queries" in t for t in s["trace"])
+    assert any("_sub_queries" in t for t in s["trace"])  # searched topic by topic
 
 
 def test_one_combined_query_misses_what_sub_queries_find(db, acme):
-    """Documents the defect that motivated sub-queries (measured with the offline lexical embedder):
-    the combined question retrieves only one of the two sections it needs."""
+    """The defect that motivated sub-queries (measured with the offline lexical embedder): ONE combined search
+    retrieves only one of the two sections the question needs."""
+    from app.providers.embeddings import HashEmbedder
+    from app.rag.hybrid_search import HybridRetriever
+
+    q = "How long does standard shipping take and what is the return window?"
+    result = HybridRetriever(db, HashEmbedder(384)).retrieve(q, RetrievalConfig(similarity_threshold=0.2))
+    sections = {c.section for c in result.chunks}
+    assert "Shipping policy" in sections and "Return policy" not in sections
+
+
+def test_two_part_question_is_rescued_when_the_classifier_does_not_split_it(db, acme):
+    """Same question, classifier returned no sub-queries (model variance): the fallback splits it, both sections arrive."""
     q = "How long does standard shipping take and what is the return window?"
     seen = {}
 
@@ -203,4 +217,4 @@ def test_one_combined_query_misses_what_sub_queries_find(db, acme):
         return {"can_answer": False, "claims": []}
 
     _run(db, dynamic_llm(classification("question", q), build), q)
-    assert "Shipping policy" in seen and "Return policy" not in seen
+    assert {"Shipping policy", "Return policy"} <= set(seen)

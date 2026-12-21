@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.db.database import get_db
 from app.db.models import Conversation, Document, Escalation, Message
+from app.services import insights_service
 
 ESCALATION_LABELS = {
     "human_request": "customer asked for a person",
@@ -51,4 +52,16 @@ def overview(db: Session = Depends(get_db)) -> dict:
         "escalations": {"pending": esc_counts.get("pending", 0), "in_review": esc_counts.get("in_review", 0), "resolved": esc_counts.get("resolved", 0)},
         "messages_total": db.scalar(select(func.count()).select_from(Message)) or 0,
         "recent_activity": recent,
+    }
+
+
+@router.get("/insights")
+def insights(days: int = 30, db: Session = Depends(get_db)) -> dict:
+    """What to act on: questions the documents could not answer, and answers customers rated down."""
+    days = min(max(days, 1), 365)
+    return {
+        "days": days,
+        "content_gaps": insights_service.content_gaps(db, days),
+        "downvoted_answers": insights_service.downvoted_answers(db, days),
+        "feedback": insights_service.feedback_counts(db, days),
     }

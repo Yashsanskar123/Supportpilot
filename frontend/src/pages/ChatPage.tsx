@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUp, LifeBuoy, Plus, RotateCw } from "lucide-react";
+import { AlertTriangle, ArrowUp, LifeBuoy, Plus, RotateCw, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnswerText, SourceDialog, SourceList } from "../components/Citations";
@@ -155,7 +155,7 @@ export default function ChatPage() {
               <p className="whitespace-pre-wrap">{cfg?.welcome_message ?? "How can I help?"}</p>
             </Bubble>
             {messages.map((m) => (
-              <MessageItem key={m.id} m={m} assistantName={name} onOpen={setOpenCitation} />
+              <MessageItem key={m.id} m={m} assistantName={name} onOpen={setOpenCitation} conversationId={conversationId} />
             ))}
             {pending && <Bubble role="customer"><p className="whitespace-pre-wrap">{pending.content}</p></Bubble>}
             {send.isPending && (
@@ -256,13 +256,52 @@ function Bubble({ role, name, children }: { role: "assistant" | "customer" | "ag
   );
 }
 
-function MessageItem({ m, assistantName, onOpen }: { m: Message; assistantName: string; onOpen: (c: Citation) => void }) {
+function RateAnswer({ m, conversationId }: { m: Message; conversationId: string }) {
+  const qc = useQueryClient();
+  const key = ["chat", conversationId];
+  const rate = useMutation({
+    mutationFn: (value: "up" | "down" | null) =>
+      api.put<Message>(`/api/chat/conversations/${conversationId}/messages/${m.id}/feedback`, { value }, false),
+    onMutate: async (value) => {
+      // Show the choice at once; undo it if the request fails.
+      await qc.cancelQueries({ queryKey: key });
+      const before = qc.getQueryData<PublicConversation>(key);
+      if (before) qc.setQueryData<PublicConversation>(key, { ...before, messages: before.messages.map((x) => (x.id === m.id ? { ...x, feedback: value } : x)) });
+      return { before };
+    },
+    onError: (_e, _v, ctx) => ctx?.before && qc.setQueryData(key, ctx.before),
+  });
+  const choose = (v: "up" | "down") => rate.mutate(m.feedback === v ? null : v);
+  const btn = (v: "up" | "down", label: string, Icon: typeof ThumbsUp) => (
+    <button
+      type="button"
+      onClick={() => choose(v)}
+      aria-pressed={m.feedback === v}
+      aria-label={label}
+      title={label}
+      className={cx("rounded p-1 text-ink-faint hover:bg-paper hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-harbor", m.feedback === v && "bg-paper text-harbor")}
+    >
+      <Icon className="h-4 w-4" aria-hidden />
+    </button>
+  );
+  return (
+    <div className="mt-2 flex items-center gap-1 border-t border-line pt-2">
+      <span className="mr-1 text-xs text-ink-faint">Was this helpful?</span>
+      {btn("up", "Helpful", ThumbsUp)}
+      {btn("down", "Not helpful", ThumbsDown)}
+      {m.feedback && <span className="ml-1 text-xs text-ink-faint" role="status">Thanks for the feedback</span>}
+    </div>
+  );
+}
+
+function MessageItem({ m, assistantName, onOpen, conversationId }: { m: Message; assistantName: string; onOpen: (c: Citation) => void; conversationId: string | null }) {
   if (m.role === "customer") return <Bubble role="customer"><p className="whitespace-pre-wrap">{m.content}</p></Bubble>;
   if (m.role === "agent") return <Bubble role="agent"><p className="whitespace-pre-wrap">{m.content}</p></Bubble>;
   return (
     <Bubble role="assistant" name={assistantName}>
       <AnswerText text={m.content} citations={m.citations} onOpen={onOpen} />
       <SourceList citations={m.citations} onOpen={onOpen} />
+      {conversationId && m.citations.length > 0 && <RateAnswer m={m} conversationId={conversationId} />}
     </Bubble>
   );
 }

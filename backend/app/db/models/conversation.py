@@ -72,6 +72,9 @@ class Message(Base):
     citations: Mapped[list[Any]] = mapped_column(JSONB, default=list)
     # Internal diagnostics (intent, retrieval summary, validation, latency, token usage).
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # Customer's rating of an assistant answer: "up", "down", or None (not rated).
+    feedback: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
+    feedback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")

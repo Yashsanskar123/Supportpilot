@@ -1,9 +1,10 @@
-import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard, LogOut, Menu, MessageSquare, SlidersHorizontal, X } from "lucide-react";
+import { BookOpen, ExternalLink, FlaskConical, LayoutDashboard, LogOut, Menu, MessageSquare, SlidersHorizontal, Users, X } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { Badge } from "../components/ui";
 import { useAuth } from "../hooks/auth";
-import { useOverview } from "../hooks/queries";
+import { useMe, useOverview } from "../hooks/queries";
+import { ForcedPasswordChange } from "../pages/AccountPage";
 import { cx } from "../utils/format";
 
 const NAV = [
@@ -12,12 +13,16 @@ const NAV = [
   { to: "/admin/knowledge-base", label: "Knowledge base", icon: BookOpen },
   { to: "/admin/assistant", label: "Assistant", icon: SlidersHorizontal },
   { to: "/admin/evaluation", label: "Evaluation", icon: FlaskConical },
+  { to: "/admin/team", label: "Team", icon: Users },
 ];
 
 export default function AdminLayout() {
   const { email, logout } = useAuth();
   const navigate = useNavigate();
   const overview = useOverview();
+  const me = useMe(email);
+  // Someone whose password another admin set sees only the "choose your password" screen until they have.
+  const mustChange = me.data?.must_change_password === true;
   const [open, setOpen] = useState(false);
   const waiting = (overview.data?.escalations.pending ?? 0) + (overview.data?.escalations.in_review ?? 0);
 
@@ -50,10 +55,10 @@ export default function AdminLayout() {
           <ExternalLink className="h-4 w-4" aria-hidden /> Open customer chat
         </a>
         <div className="mt-1 flex items-center justify-between gap-2 px-3 py-2">
-          <span className="truncate text-xs text-ink-faint" title={email ?? ""}>{email}</span>
+          <NavLink to="/admin/account" onClick={() => setOpen(false)} className="truncate rounded text-xs text-ink-faint underline-offset-2 hover:text-ink hover:underline" title="Account and password">{email}</NavLink>
           <button
-            onClick={() => {
-              logout();
+            onClick={async () => {
+              await logout();
               navigate("/login");
             }}
             aria-label="Sign out"
@@ -86,7 +91,7 @@ export default function AdminLayout() {
       )}
 
       <main className="min-w-0 px-4 py-6 sm:px-8 sm:py-8">
-        <div className="mx-auto max-w-6xl"><Outlet /></div>
+        <div className="mx-auto max-w-6xl">{mustChange ? <ForcedPasswordChange /> : <Outlet />}</div>
       </main>
     </div>
   );

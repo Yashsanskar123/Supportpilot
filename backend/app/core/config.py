@@ -45,7 +45,17 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.1:8b"
     # Answer grounding: an inferred ("derived") claim is delivered only if a second, strict model call confirms it.
     claim_verification: bool = True
+    # After the retries are used up, deliver the claims that DID pass (plus a note that the rest could not be
+    # confirmed) instead of discarding the whole answer. Failed claims are never shown.
+    partial_answers: bool = True
     max_generation_attempts: int = 2  # first draft + regenerations after the fact-checker rejects claims
+    # Evaluation pacing. Evaluation fires several LLM calls per question back to back, so it paces itself under
+    # the provider's per-minute limits instead of finding them by hitting 429. Set these a little BELOW your
+    # plan's limits (see console.groq.com -> Settings -> Limits). 0 disables that dimension.
+    eval_rpm_limit: int = 20  # requests per minute
+    eval_tpm_limit: int = 5000  # tokens per minute (prompt + completion)
+    eval_max_retries: int = 6  # per LLM call, on 429, with the provider's retry-after / exponential backoff
+    eval_case_retries: int = 2  # whole-question retries after a cool-down if a call still fails
     # Optional pricing (USD per 1M tokens) used only for cost *estimates* in evaluation.
     llm_price_input_per_1m: float | None = None
     llm_price_output_per_1m: float | None = None

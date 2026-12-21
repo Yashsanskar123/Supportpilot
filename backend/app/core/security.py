@@ -25,12 +25,28 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(user_id: uuid.UUID, role: str = "admin") -> str:
+def validate_new_password(password: str, email: str) -> None:
+    """The one password rule, used wherever a person or an admin chooses a password."""
+    from app.core.exceptions import ValidationFailed
+
+    if len(password) < 10:
+        raise ValidationFailed("The password must be at least 10 characters long.")
+    if len(password.encode("utf-8")) > 72:
+        raise ValidationFailed("The password is too long (72 bytes at most).")
+    if password.strip().lower() in {email.strip().lower(), email.split("@")[0].strip().lower()}:
+        raise ValidationFailed("The password must not be the same as the email address.")
+    if len(set(password)) < 4:
+        raise ValidationFailed("The password is too repetitive. Use a mix of different characters.")
+
+
+def create_access_token(user_id: uuid.UUID, role: str = "admin", token_version: int = 0) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "role": role,
+        "tv": token_version,  # must match the user's current token_version
+        "jti": uuid.uuid4().hex,  # lets a single sign-out revoke exactly this token
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_ttl_minutes),
     }

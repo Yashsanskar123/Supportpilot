@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.rag.queries import split_compound_question  # noqa: F401  (also imported from here by tests)
 from app.agents.context import trim_history
 from app.agents.nodes.common import add_usage, trace
 from app.agents.prompts.templates import CLASSIFY_SYSTEM, format_history
@@ -70,7 +71,6 @@ def rule_based_intent(query: str, state: AgentState, business_keywords: list[str
 
 MAX_SUB_QUERIES = 3
 
-
 def _clean_sub_queries(raw: list[str], standalone: str) -> list[str]:
     """Sub-questions only matter when there are at least two distinct ones."""
     seen: list[str] = []
@@ -125,7 +125,7 @@ def make_classify_query(deps: AgentDeps):
             intent_reason=result.reason,
             standalone_query=standalone,
             clarifying_question=result.clarifying_question,
-            sub_queries=_clean_sub_queries(result.sub_queries, standalone),
+            sub_queries=_clean_sub_queries(result.sub_queries, standalone) or split_compound_question(standalone),
             trace=trace(state, f"classify:llm:{intent}"),
         )
         if code:

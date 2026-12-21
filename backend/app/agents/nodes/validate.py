@@ -9,12 +9,14 @@ from pydantic import BaseModel, Field
 from app.agents.nodes.common import add_usage, trace
 from app.agents.prompts.templates import VERIFY_SYSTEM, format_evidence
 from app.agents.state import AgentDeps, AgentState
-from app.agents.validation import Claim, ClaimCheck, check_claims, claims_from_text, finalize
+from app.agents.validation import Claim, ClaimCheck, check_claims, claims_from_text, finalize, gap_with_remedies, unaddressed_remedies
 from app.core.config import get_settings
 from app.core.exceptions import ProviderError
 from app.providers.llm import LLMMessage, LLMOutputError
 
 logger = logging.getLogger(__name__)
+
+PARTIAL_NOTE = "I couldn't confirm the rest of your question from our documents. Would you like me to connect you with a human support representative?"
 
 
 class _Verdict(BaseModel):
@@ -65,14 +67,37 @@ def make_validate_answer(deps: AgentDeps):
             except (LLMOutputError, ProviderError):
                 logger.warning("Claim verification unavailable; inferred claims will not be delivered")
 
+        # If the customer asked for a remedy (refund, replacement...) the evidence never mentions, the answer must
+        # say the documents are silent on it, even if the model only wrote about something nearby.
+        missing = unaddressed_remedies(question, chunks, state.get("draft_gap"))
+        gap = gap_with_remedies(state.get("draft_gap"), missing)
+
         result = finalize(
             checks,
             chunks,
-            gap=state.get("draft_gap"),
+            gap=gap,
             question=question,
             verdicts=verdicts,
             verification_enabled=settings.claim_verification,
         )
+
+        dropped_issues: list[str] = []
+        exhausted = int(state.get("generation_attempts", 1)) >= settings.max_generation_attempts
+        if not result.passed and settings.partial_answers and exhausted and result.checks.get("no_leakage"):
+            keep = [c for c in checks if c.passed]
+            if keep:
+                partial = finalize(
+                    keep, chunks, gap=PARTIAL_NOTE, question=question, verdicts=verdicts,
+                    verification_enabled=settings.claim_verification,
+                )
+                if partial.passed:
+                    dropped_issues = list(result.issues)
+                    partial.checks["partial"] = True
+                    partial.checks["dropped_claims"] = len(checks) - len(keep)
+                    result = partial
+
+        if missing and result.passed:
+            result.checks["gap_note_added_for"] = missing
 
         relevance = state.get("relevance_results", {})
         # Diagnostic signals only - NOT a calibrated probability. See docs/architecture.md.
@@ -88,7 +113,8 @@ def make_validate_answer(deps: AgentDeps):
         update.update(
             generated_answer=result.answer if result.passed else state.get("generated_answer", ""),
             citations=result.citations,
-            validation={"passed": result.passed, "issues": result.issues, "checks": result.checks},
+            validation={"passed": result.passed, "issues": result.issues, "checks": result.checks,
+                        "dropped_issues": dropped_issues},
             confidence_indicators=indicators,
             validation_feedback=None if result.passed else result.issues,
             gap_offered=bool(result.passed and result.gap),

@@ -1,11 +1,12 @@
 import { AlertCircle, FileText, MessageSquare, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import { EmptyState, ErrorState, PageHeader, Panel, Spinner } from "../components/ui";
-import { useOverview } from "../hooks/queries";
+import { useInsights, useOverview } from "../hooks/queries";
 import { cx, timeAgo } from "../utils/format";
 
 export default function OverviewPage() {
   const { data, isLoading, error, refetch } = useOverview();
+  const insights = useInsights(30);
   if (isLoading) return <Spinner />;
   if (error || !data) return <ErrorState error={error} onRetry={refetch} />;
   const { conversations: c, documents: d, escalations: e } = data;
@@ -38,6 +39,57 @@ export default function OverviewPage() {
           ))}
         </dl>
       </Panel>
+
+      <div className="mb-6 grid gap-6 lg:grid-cols-2">
+        <section>
+          <h2 className="mb-1 text-base font-semibold">Content gaps</h2>
+          <p className="mb-2 text-xs text-ink-faint">Questions from the last 30 days that your documents could not fully answer, most asked first. Add or update a document to close a gap.</p>
+          <Panel>
+            {!insights.data ? <Spinner /> : insights.data.content_gaps.length === 0 ? (
+              <EmptyState title="No gaps found">Every question in the last 30 days was answered from your documents.</EmptyState>
+            ) : (
+              <ul className="divide-y divide-line">
+                {insights.data.content_gaps.map((g) => (
+                  <li key={g.question}>
+                    <Link to={`/admin/conversations/${g.conversation_id}`} className="flex items-start justify-between gap-3 px-4 py-3 hover:bg-paper">
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">{g.question}</span>
+                        <span className="block text-xs text-ink-faint">{g.kind === "partial" ? "Partly answered" : "Not answered"}: {g.reason} · last asked {timeAgo(g.last_seen)}</span>
+                      </span>
+                      <span className="shrink-0 rounded-full bg-paper px-2 py-0.5 text-xs font-medium tabular-nums" title={`${g.conversations} conversation${g.conversations === 1 ? "" : "s"}`}>
+                        {g.count}×
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        </section>
+
+        <section>
+          <h2 className="mb-1 text-base font-semibold">Answers rated not helpful</h2>
+          <p className="mb-2 text-xs text-ink-faint">
+            {insights.data ? `${insights.data.feedback.up} helpful · ${insights.data.feedback.down} not helpful in the last 30 days.` : "Customer ratings from the last 30 days."}
+          </p>
+          <Panel>
+            {!insights.data ? <Spinner /> : insights.data.downvoted_answers.length === 0 ? (
+              <EmptyState title="Nothing rated down">Customers can rate cited answers with a thumbs up or down in the chat.</EmptyState>
+            ) : (
+              <ul className="divide-y divide-line">
+                {insights.data.downvoted_answers.map((a) => (
+                  <li key={a.message_id}>
+                    <Link to={`/admin/conversations/${a.conversation_id}`} className="block px-4 py-3 hover:bg-paper">
+                      <span className="block truncate text-sm font-medium">{a.question ?? "Question not found"}</span>
+                      <span className="block truncate text-xs text-ink-faint">{a.answer}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        </section>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section>

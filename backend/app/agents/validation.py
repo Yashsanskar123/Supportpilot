@@ -258,6 +258,36 @@ def _display_marker_text(text: str, numbers: list[int]) -> str:
     return f"{text} {marks}"
 
 
+# (stem found in the question/evidence, how it reads in a sentence)
+_REMEDIES = (
+    ("refund", "a refund"), ("replac", "a replacement"), ("exchang", "an exchange"), ("compensat", "compensation"),
+    ("reimburs", "reimbursement"), ("discount", "a discount"), ("waiv", "a fee waiver"),
+)
+
+
+def unaddressed_remedies(question: str, evidence: list[RetrievedChunk], gap: str | None = None) -> list[str]:
+    """Remedies the customer asked for (a refund, a replacement...) that NOTHING in the retrieved evidence mentions.
+
+    An answer that talks about something nearby (an exclusion, a policy) without saying the documents are silent on
+    the remedy itself can read as a "no" or a "yes" the documents never gave. Pure text matching on the evidence:
+    if the passages never use the word, the documents did not address it."""
+    q = (question or "").lower()
+    ev = " ".join(c.text for c in evidence).lower()
+    g = (gap or "").lower()
+    return [phrase for stem, phrase in _REMEDIES if stem in q and stem not in ev and stem not in g]
+
+
+def gap_with_remedies(gap: str | None, missing: list[str]) -> str | None:
+    """Adds 'our documents do not say whether X is available' for each remedy in `missing`, before any hand-over offer."""
+    if not missing:
+        return gap
+    what = " or ".join(missing)
+    note = f"Our documents do not say whether {what} {'is' if len(missing) == 1 else 'are'} available."
+    if gap:
+        return f"{note} {gap}"
+    return f"{note} Would you like me to connect you with a human support representative?"
+
+
 def finalize(
     checks: list[ClaimCheck],
     evidence: list[RetrievedChunk],

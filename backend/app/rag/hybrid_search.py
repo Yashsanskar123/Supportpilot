@@ -97,9 +97,17 @@ def dedupe(chunks: list[RetrievedChunk], threshold: float = 0.85) -> tuple[list[
 
 
 class HybridRetriever:
-    def __init__(self, db: Session, embedder: EmbeddingProvider):
+    def __init__(self, db: Session, embedder: EmbeddingProvider, document_ids: list[uuid.UUID] | None = None):
         self.db = db
         self.embedder = embedder
+        # None = search the whole knowledge base (live chat). A list restricts search to those documents (evaluation).
+        self.document_ids = document_ids
+
+    def _scope(self) -> list:
+        base = [Document.status == DocumentStatus.INDEXED.value]
+        if self.document_ids is not None:
+            base.append(Document.id.in_(self.document_ids))
+        return base
 
     # ------------------------------------------------------------------ candidate generation
     def _vector_candidates(self, query_vec: list[float], limit: int) -> list[RetrievedChunk]:
@@ -107,7 +115,7 @@ class HybridRetriever:
         stmt = (
             select(Chunk, Document.filename, (literal(1.0) - distance).label("sim"))
             .join(Document, Document.id == Chunk.document_id)
-            .where(Document.status == DocumentStatus.INDEXED.value)
+            .where(*self._scope())
             .order_by(distance)
             .limit(limit)
         )
@@ -144,7 +152,7 @@ class HybridRetriever:
                 (sum(matched[1:], matched[0]) if matched else literal(0)).label("matched"),
             )
             .join(Document, Document.id == Chunk.document_id)
-            .where(Document.status == DocumentStatus.INDEXED.value, Chunk.tsv.op("@@")(tsquery))
+            .where(*self._scope(), Chunk.tsv.op("@@")(tsquery))
             .order_by(rank.desc())
             .limit(limit)
         )

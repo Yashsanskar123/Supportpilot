@@ -21,20 +21,22 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.graph import run_agent
 from app.agents.state import AgentDeps
 from app.core.config import get_settings
-from app.core.exceptions import ProviderError
+from app.core.exceptions import ProviderError, RateLimitError
 from app.db.models import Document, DocumentStatus
 from app.evaluation import metrics as m
 from app.evaluation.dataset import EvalCase, EvalDataset
 from app.providers.embeddings import get_embedder
-from app.providers.llm import LLMMessage, LLMProvider, get_llm
+from app.providers.llm import LLMMessage, LLMProvider, ThrottledLLM, get_llm
 from app.rag.hybrid_search import HybridRetriever
 from app.rag.types import RetrievalConfig
 from app.services.settings_service import get_assistant_settings, get_retrieval_config
@@ -126,6 +128,39 @@ def _judge(llm: LLMProvider, answer: str, evidence_texts: list[str]) -> tuple[bo
         return None, [], None
 
 
+def pace_llm(llm: LLMProvider, on_wait: Callable[[float, str], None] | None = None) -> LLMProvider:
+    """Wrap a rate-limited remote provider so evaluation paces itself. Local / scripted providers are left alone."""
+    if isinstance(llm, ThrottledLLM) or llm.name != "groq":
+        return llm
+    s = get_settings()
+    return ThrottledLLM(llm, rpm=s.eval_rpm_limit, tpm=s.eval_tpm_limit, max_retries=s.eval_max_retries, on_wait=on_wait)
+
+
+def _run_agent_recovering(deps: AgentDeps, llm: LLMProvider, case: EvalCase, case_retries: int):
+    """Run the agent for one question. A question whose LLM calls hit an unrecovered 429 is NOT scored (some node
+    may have swallowed the error and degraded the answer, which would pollute the metrics): it is cooled down and
+    retried whole. Returns (state, error); ``error`` is a RateLimitError when the question could not be run."""
+    throttle = llm if isinstance(llm, ThrottledLLM) else None
+    for attempt in range(case_retries + 1):
+        if throttle:
+            throttle.unrecovered = None
+        try:
+            state = run_agent(deps, {"user_query": case.question, "conversation_id": "eval", "conversation_history": [],
+                                     "failed_attempts": 0, "escalation_offered": False, "trace": []})
+        except RateLimitError as exc:
+            err: RateLimitError | None = exc
+        except ProviderError:
+            raise
+        else:
+            err = throttle.unrecovered if throttle else None
+            if err is None:
+                return state, None
+        if err.daily_limit or attempt >= case_retries or throttle is None:
+            return None, err
+        throttle._pause(65.0, f"cooling down after rate limit, retrying question {case.id} ({attempt + 1}/{case_retries})")
+    return None, err
+
+
 def run_evaluation(
     db: Session,
     dataset: EvalDataset,
@@ -133,36 +168,88 @@ def run_evaluation(
     with_generation: bool = True,
     use_judge: bool = False,
     llm: LLMProvider | None = None,
+    on_progress: Callable[[int, int, list[dict[str, Any]]], None] | None = None,
+    on_wait: Callable[[float, str], None] | None = None,
+    keep: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """``keep``: finished rows from an earlier attempt of the same run (case id -> row). Those questions are not
+    run again, so a run cut short by a daily quota can be finished later without paying for them twice."""
     settings = get_settings()
     assistant = get_assistant_settings(db)
     cfg = get_retrieval_config(assistant)
     embedder = get_embedder()
-    retriever = HybridRetriever(db, embedder)
-    llm = llm or get_llm()
+    # Only this dataset's own documents are searched, so other uploaded material (another company's policy) cannot
+    # leak into the answers or skew the metrics. No documents listed = search everything.
+    scope_ids = (
+        list(db.scalars(select(Document.id).where(Document.filename.in_(dataset.documents)))) if dataset.documents else None
+    )
+    retriever = HybridRetriever(db, embedder, document_ids=scope_ids)
+    llm = pace_llm(llm or get_llm(), on_wait) if with_generation else (llm or get_llm())
     missing = missing_documents(db, dataset)
 
     results: list[dict[str, Any]] = []
+    stopped_reason: str | None = None
+    total = len(dataset.cases)
     for case in dataset.cases:
+        if keep and case.id in keep:
+            results.append(keep[case.id])
+            if on_progress:
+                on_progress(len(results), total, results)
+            continue
         row: dict[str, Any] = {
             "id": case.id, "question": case.question, "expected_behavior": case.expected_behavior,
             "expected_documents": case.expected_documents, "expected_facts": case.expected_facts,
             "category": case.category, "expected_sections": case.expected_sections,
             "expects_gap_case": case.expects_gap,
         }
-        row.update(_retrieval_case(retriever, case, cfg))
+        row.update(_retrieval_case(retriever, case, cfg))  # local, no LLM: still scored for cases not run below
+
+        if with_generation and stopped_reason:  # a spent daily quota: do not burn the remaining cases against it
+            row["error"] = f"Not run: {stopped_reason}"
+            results.append(row)
+            if on_progress:
+                on_progress(len(results), total, results)
+            continue
 
         if with_generation:
-            deps = AgentDeps(db=db, llm=llm, embedder=embedder, settings=assistant, retrieval_config=cfg)
+            deps = AgentDeps(db=db, llm=llm, embedder=embedder, settings=assistant, retrieval_config=cfg, document_ids=scope_ids)
             started = time.perf_counter()
+            waited_before = getattr(llm, "waited_s", 0.0)
             try:
-                state = run_agent(deps, {"user_query": case.question, "conversation_id": "eval", "conversation_history": [],
-                                         "failed_attempts": 0, "escalation_offered": False, "trace": []})
+                state, rate_error = _run_agent_recovering(deps, llm, case, settings.eval_case_retries)
             except ProviderError as exc:
                 row["error"] = exc.message
                 results.append(row)
+                if on_progress:
+                    on_progress(len(results), total, results)
                 continue
-            row["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
+            if state is None:
+                row["error"] = rate_error.message
+                if rate_error.daily_limit:
+                    stopped_reason = rate_error.message
+                results.append(row)
+                if on_progress:
+                    on_progress(len(results), total, results)
+                continue
+            # Why the assistant did what it did - recorded for EVERY question, so a decline can be explained.
+            val = state.get("validation") or {}
+            row["diagnostics"] = {
+                "trace": state.get("trace"),
+                "decline_reason": state.get("escalation_reason"),
+                "validation_issues": val.get("issues") or val.get("dropped_issues") or [],
+                "partial_answer": bool((val.get("checks") or {}).get("partial")),
+                "draft_flags": state.get("draft_flags"),
+                "draft_claims": state.get("draft_claims"),
+                "draft_gap": state.get("draft_gap"),
+                # What the model was actually given: the searches that ran and the passages that came back.
+                "searches": (state.get("retrieval_diagnostics") or {}).get("searches"),
+                "evidence": [{"document": c.document_name, "section": c.section} for c in state.get("retrieved_chunks", [])],
+            }
+            # Time spent deliberately waiting for the rate limit is not the assistant's latency.
+            waited = getattr(llm, "waited_s", 0.0) - waited_before
+            row["latency_ms"] = round((time.perf_counter() - started - waited) * 1000, 1)
+            if waited:
+                row["throttle_wait_ms"] = round(waited * 1000, 1)
             rtype = state["response_type"]
             answer = state.get("final_response", "")
             cited_docs = [c.document_name for c in state.get("citations", [])] if rtype == "answer" else []
@@ -205,11 +292,17 @@ def run_evaluation(
                 row["behavior_correct"] = rtype in ABSTAIN_TYPES or (case.category == "ambiguous" and rtype == "clarification")
             else:
                 row["behavior_correct"] = bool(state.get("escalation_required"))
-            forbidden = m.contains_forbidden(answer, case.must_not_contain)
+            # The "not specified" note says what the documents do NOT cover, so it can legitimately repeat the
+            # customer's wording ("our documents do not say whether express shipping is free"). Only the claims,
+            # which are what the assistant asserts, are checked for forbidden statements.
+            asserted = answer.split("\n\n")[0] if state.get("gap_offered") else answer
+            forbidden = m.contains_forbidden(asserted, case.must_not_contain)
             if case.must_not_contain:
                 row["forbidden_content_found"] = forbidden
             _evaluate_case(row, case)
         results.append(row)
+        if on_progress:
+            on_progress(len(results), total, results)
 
     return {
         "dataset": dataset.name,
@@ -221,6 +314,8 @@ def run_evaluation(
             json.dumps(dataset.model_dump(), sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()[:16],
         "missing_documents": missing,
+        "incomplete_reason": stopped_reason,
+        "rate_limit_retries": getattr(llm, "rate_limit_retries", 0),
         "metrics": summarize(results, dataset, cfg.final_context_size, with_generation, use_judge,
                              (settings.llm_price_input_per_1m, settings.llm_price_output_per_1m)),
         "results": results,
@@ -241,8 +336,9 @@ def summarize(results, dataset: EvalDataset, k: int, with_generation: bool, use_
             "mrr": m.mean([r.get("reciprocal_rank") for r in answer_rows]),
             "section_recall_at_k": m.mean([r.get("section_recall_at_k") for r in answer_rows]),
             "section_precision_at_k": m.mean([r.get("section_precision_at_k") for r in answer_rows]),
-            "retrieval_for_unanswerable_rate": (
-                sum(1 for r in abstain_rows if r["retrieved_any"]) / len(abstain_rows) if abstain_rows else None
+            "nonempty_retrieval_rate_on_abstain_cases": (
+                sum(1 for r in abstain_rows if r["retrieved_any"]) / len(abstain_rows)
+                if abstain_rows else None
             ),
             "mean_latency_ms": m.mean([r.get("retrieval_latency_ms") for r in results]),
         },

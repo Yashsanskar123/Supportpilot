@@ -15,6 +15,7 @@ export interface Message {
   role: "customer" | "assistant" | "agent" | "system";
   content: string;
   citations: Citation[];
+  feedback?: "up" | "down" | null;
   created_at: string;
   meta?: MessageMeta;
 }
@@ -208,8 +209,7 @@ export interface EvalMetrics {
     mrr: number | null;
     section_recall_at_k?: number | null;
     section_precision_at_k?: number | null;
-    retrieval_for_unanswerable_rate: number | null;
-    mean_latency_ms: number | null;
+    nonempty_retrieval_rate_on_abstain_cases: number | null;    mean_latency_ms: number | null;
   };
   end_to_end: null | {
     errors: number;
@@ -241,7 +241,11 @@ export interface EvalRunSummary {
   created_at: string;
   finished_at: string | null;
   error: string | null;
-  config: Record<string, unknown> & { missing_documents?: string[] };
+  config: Record<string, unknown> & {
+    missing_documents?: string[];
+    rate_limit_retries?: number;
+    progress?: { done: number; total: number; waiting_s?: number; waiting_reason?: string };
+  };
   metrics: EvalMetrics | null;
 }
 
@@ -256,6 +260,15 @@ export interface EvalCaseResult {
   section_recall_at_k?: number | null;
   passed?: boolean;
   failure_reasons?: string[];
+  diagnostics?: {
+    trace?: string[] | null;
+    decline_reason?: string | null;
+    validation_issues?: string[];
+    partial_answer?: boolean;
+    draft_gap?: string | null;
+    searches?: { query: string; found: number; reason?: string | null }[] | null;
+    evidence?: { document: string; section: string | null }[];
+  };
   gap_acknowledged?: boolean;
   generation_attempts?: number;
   recall_at_k?: number | null;
@@ -273,4 +286,37 @@ export interface EvalCaseResult {
 
 export interface EvalRunDetail extends EvalRunSummary {
   results: EvalCaseResult[];
+}
+
+export interface Insights {
+  days: number;
+  content_gaps: {
+    question: string;
+    count: number;
+    conversations: number;
+    last_seen: string;
+    conversation_id: string;
+    kind: "no_answer" | "partial";
+    reason: string;
+  }[];
+  downvoted_answers: { message_id: string; conversation_id: string; question: string | null; answer: string; at: string }[];
+  feedback: { up: number; down: number };
+}
+
+export interface Me {
+  id: string;
+  email: string;
+  role: string;
+  must_change_password: boolean;
+}
+
+export interface TeamMember {
+  id: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+  must_change_password: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  is_you: boolean;
 }

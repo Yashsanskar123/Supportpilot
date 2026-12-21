@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session, selectinload
 from app.agents.graph import run_agent
 from app.agents.state import AgentDeps
 from app.core.utils import like_pattern
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError, RateLimitError
 from app.db.models import Conversation, ConversationStatus, Message, MessageRole
 from app.providers.embeddings import get_embedder
-from app.providers.llm import get_llm
+from app.providers.llm import ThrottledLLM, get_chat_llm
 from app.services import escalation_service
 from app.services.settings_service import get_assistant_settings, get_retrieval_config
 
@@ -145,7 +145,7 @@ def send_customer_message(db: Session, conversation_id: uuid.UUID, text: str) ->
 
     deps = AgentDeps(
         db=db,
-        llm=get_llm(),
+        llm=get_chat_llm(),
         embedder=get_embedder(),
         settings=assistant_settings,
         retrieval_config=get_retrieval_config(assistant_settings),
@@ -163,13 +163,25 @@ def send_customer_message(db: Session, conversation_id: uuid.UUID, text: str) ->
                 "trace": [],
             },
         )
-    except Exception:
+        # A node may swallow a 429 and degrade the answer to "I couldn't find that" - which would be a wrong answer
+        # caused by our quota, not by the documents. Treat it as the failure it is.
+        if isinstance(deps.llm, ThrottledLLM) and deps.llm.unrecovered is not None:
+            raise deps.llm.unrecovered
+    except Exception as exc:
         # The customer's message is kept (they did send it) but nothing else changes: no assistant message and
         # no counter movement. A retry of the same text reuses that message instead of adding a duplicate.
         try:
             db.commit()
         except Exception:  # the session itself is unusable (e.g. database error); nothing more to save
             db.rollback()
+        if isinstance(exc, RateLimitError):
+            raise RateLimitError(
+                "The assistant is temporarily unavailable. Please try again later, or ask to speak with a person."
+                if exc.daily_limit
+                else "The assistant is very busy right now. Please try again in a moment.",
+                retry_after=exc.retry_after,
+                daily_limit=exc.daily_limit,
+            ) from exc
         raise
     latency_ms = round((time.perf_counter() - started) * 1000, 1)
 
@@ -184,6 +196,9 @@ def send_customer_message(db: Session, conversation_id: uuid.UUID, text: str) ->
         "validation": state.get("validation"),
         "confidence_indicators": state.get("confidence_indicators"),
         "escalation_code": state.get("escalation_code") if state.get("escalation_required") else None,
+        # Why a question went unanswered / partly answered: feeds the dashboard's content-gaps list.
+        "decline_reason": state.get("escalation_reason") if response_type == "no_answer" else None,
+        "gap_offered": bool(state.get("gap_offered")),
         "latency_ms": latency_ms,
         "token_usage": state.get("token_usage") if state.get("usage_reported") else None,
         "llm": {"provider": deps.llm.name, "model": deps.llm.model},
@@ -215,6 +230,19 @@ def send_customer_message(db: Session, conversation_id: uuid.UUID, text: str) ->
     conv.updated_at = datetime.now(timezone.utc)
     db.commit()
     return ChatResult(conv, customer_msg, assistant_msg, response_type, bool(state.get("escalation_required")))
+
+
+def set_feedback(db: Session, conversation_id: uuid.UUID, message_id: uuid.UUID, value: str | None) -> Message:
+    """Rate one assistant answer. The conversation id is the customer's capability token, so only messages
+    of THIS conversation can be rated, and only the assistant's own answers."""
+    conv = get_conversation(db, conversation_id)
+    msg = next((m for m in conv.messages if m.id == message_id), None)
+    if msg is None or msg.role != MessageRole.ASSISTANT.value:
+        raise NotFoundError("Message not found in this conversation.")
+    msg.feedback = value
+    msg.feedback_at = datetime.now(timezone.utc) if value else None
+    db.commit()
+    return msg
 
 
 def close_conversation(db: Session, conversation_id: uuid.UUID) -> Conversation:

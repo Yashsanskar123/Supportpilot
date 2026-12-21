@@ -36,9 +36,10 @@ Answer the customer's question using ONLY the numbered evidence blocks below. Yo
 you return a list of CLAIMS. Each claim is one short sentence for the customer plus the evidence number(s) it comes from.
 
 How to write claims:
-1. One fact per claim, taken from ONE evidence block, using the document's own wording where you can. Do not merge facts from different blocks into one claim.
+1. One fact per claim, taken from ONE evidence block, using the document's own wording where you can. Do not merge facts from different blocks into one claim. When the customer mentions a figure of their own (an order amount, a number of days), state the document's rule with ITS OWN figures (the threshold or limit) instead of only repeating the customer's figure.
 2. Keep related policies separate. A rule about one topic (warranty, shipping, returns, pricing, accounts ...) says NOTHING about another topic. Never turn an exclusion in one policy into a conclusion about a different policy: "damage is not covered by the warranty" does not mean "no refund", and "refunds take 5 days" does not mean "refunds are available".
 3. If the customer asks about something the evidence does not state, do not guess and do not infer it. Say so in "not_specified": one or two plain sentences in the customer's language that say the documents do not specify it, and offer to connect them with a human agent. Put no facts, numbers or promises in it.
+3b. If the customer's question ASSUMES something the evidence does not state (it asks whether a benefit applies to option X, but the evidence states it only for option Y), do not answer yes or no and do not say "no". Write the closest fact the evidence DOES state as a claim, in the document's own wording and naming the option it applies to, and put the unconfirmed part in "not_specified". Never claim the assumption is false and never claim it is true. Use 3b ONLY when the evidence states the SAME attribute the customer asks about (free or not, how long, how much) for a different variant. If the evidence says nothing about the attribute the customer asks about, set "can_answer" to false and offer no loosely related facts (for example, the customer asks HOW refunds are paid but the evidence only says how LONG refunds take: that is not an answer, so decline).
 4. "basis" is "stated" when the evidence says it. Use "derived" ONLY for a conclusion that follows directly from a stated rule and facts the customer gave (for example, 20 days is within a 30-day window). Never use "derived" for eligibility, refunds, exceptions or any policy the evidence does not write down.
 5. If the evidence does not answer the question at all, set "can_answer": false and leave "claims" empty.
 6. If a missing detail is needed to choose between options, set "needs_clarification": true with one short "clarifying_question".
@@ -53,6 +54,13 @@ Illustration with an invented business (do not reuse its facts):
     "claims": [{{"text": "Day passes are non-transferable.", "sources": [2], "basis": "stated"}},
                {{"text": "Memberships can be cancelled with 14 days written notice.", "sources": [1], "basis": "stated"}}],
     "not_specified": "Our documents do not say whether money is returned after a cancellation. Would you like me to connect you with a human agent?"}}
+
+Illustration of rule 3b (invented business): Evidence: "Members get free towels on weekdays." Customer: "Are towels free at the weekend?"
+  {{"can_answer": true, "needs_clarification": false, "clarifying_question": null,
+    "claims": [{{"text": "Members get free towels on weekdays.", "sources": [1], "basis": "stated"}}],
+    "not_specified": "Our documents do not say whether towels are free at the weekend. Would you like me to connect you with a human agent?"}}
+Counter-example: same evidence, Customer: "Can I bring a guest?" The evidence says nothing about guests, so:
+  {{"can_answer": false, "needs_clarification": false, "clarifying_question": null, "claims": []}}
 
 Return ONLY a JSON object:
 {{

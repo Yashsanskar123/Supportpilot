@@ -2,8 +2,9 @@ import { FlaskConical, Play } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Badge, Button, EmptyState, ErrorState, InlineError, Notice, PageHeader, Panel, Spinner, StatusBadge, Toggle } from "../components/ui";
-import { useEvalDatasets, useEvalRun, useEvalRuns, useSeedDataset, useStartEval } from "../hooks/queries";
-import type { EvalMetrics } from "../types/api";
+import { useContinueEval, useEvalDatasets, useEvalRun, useEvalRuns, useSeedDataset, useStartEval } from "../hooks/queries";
+import type { EvalMetrics, EvalRunSummary } from "../types/api";
+import { caseChanges, comparabilityWarnings, formatChange, formatValue, metricRows, verdict } from "../utils/compare";
 import { cx, formatDateTime, ms, num, pct } from "../utils/format";
 
 export default function EvaluationPage() {
@@ -72,7 +73,10 @@ export default function EvaluationPage() {
         <div className="grid gap-8 lg:grid-cols-[1fr_260px]">
           <div className="min-w-0 order-2 lg:order-1">
             {run.isLoading ? <Spinner /> : run.error ? <ErrorState error={run.error} /> : run.data && (
-              <RunDetail run={run.data} />
+              <div className="space-y-8">
+                {run.data.status === "completed" && <CompareSection key={run.data.id} run={run.data} runs={runs.data!} />}
+                <RunDetail run={run.data} />
+              </div>
             )}
           </div>
           <aside className="order-1 lg:order-2">
@@ -94,13 +98,119 @@ export default function EvaluationPage() {
   );
 }
 
+function CompareSection({ run, runs }: { run: NonNullable<ReturnType<typeof useEvalRun>["data"]>; runs: EvalRunSummary[] }) {
+  const [otherId, setOtherId] = useState("");
+  const options = runs.filter((r) => r.id !== run.id && r.status === "completed" && r.metrics);
+  const other = useEvalRun(otherId || null);
+  if (options.length === 0) return null;
+
+  const base = other.data;
+  const ready = base && base.status === "completed" && base.metrics && run.metrics;
+  const rows = ready ? metricRows(base.metrics!, run.metrics!) : [];
+  const changes = ready ? caseChanges(base.results, run.results) : null;
+  const warnings = ready ? comparabilityWarnings(base, run) : [];
+  const label = (r: EvalRunSummary) => {
+    const p = r.metrics?.end_to_end?.overall_pass_rate;
+    return `${formatDateTime(r.created_at)} · ${r.dataset}${typeof p === "number" ? ` · ${pct(p)} passed` : ""}`;
+  };
+
+  return (
+    <section aria-labelledby="compare-h">
+      <h2 id="compare-h" className="mb-2 text-base font-semibold">Compare with another run</h2>
+      <Panel className="p-4">
+        <label className="block text-sm text-ink-soft" htmlFor="compare-with">Did a change help? Pick an earlier run to compare this one against.</label>
+        <select id="compare-with" value={otherId} onChange={(e) => setOtherId(e.target.value)} className="mt-2 w-full max-w-xl rounded border border-line bg-surface px-3 py-2 text-sm">
+          <option value="">Choose a run…</option>
+          {options.map((r) => <option key={r.id} value={r.id}>{label(r)}</option>)}
+        </select>
+        {otherId && other.isLoading && <div className="mt-4"><Spinner /></div>}
+        {otherId && other.error && <div className="mt-4"><InlineError error={other.error} /></div>}
+        {ready && changes && (
+          <div className="mt-5 space-y-5">
+            {warnings.map((w) => <p key={w} className="rounded bg-flag-tint px-3 py-2 text-sm text-flag">{w}</p>)}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <caption className="sr-only">Metrics of the compared run and this run</caption>
+                <thead>
+                  <tr className="border-b border-line text-left text-xs text-ink-faint">
+                    <th scope="col" className="py-2 pr-3 font-medium">Metric</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Compared run</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">This run</th>
+                    <th scope="col" className="py-2 pl-3 text-right font-medium">Change</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {rows.map((r) => {
+                    const v = verdict(r);
+                    return (
+                      <tr key={r.label}>
+                        <th scope="row" className="py-2 pr-3 text-left font-normal">{r.label}</th>
+                        <td className="px-3 py-2 text-right tabular-nums text-ink-soft">{formatValue(r.a, r.unit)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatValue(r.b, r.unit)}</td>
+                        <td className={cx("py-2 pl-3 text-right tabular-nums", v === "better" && "font-medium text-ok", v === "worse" && "font-medium text-bad", v !== "better" && v !== "worse" && "text-ink-faint")}>
+                          {formatChange(r)}{v === "better" ? " (better)" : v === "worse" ? " (worse)" : ""}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <ChangeList title="Now passing" tone="ok" items={changes.fixed} empty="No question went from failing to passing." />
+              <ChangeList title="Now failing" tone="bad" items={changes.broke} empty="No question went from passing to failing." />
+            </div>
+          </div>
+        )}
+      </Panel>
+    </section>
+  );
+}
+
+function ChangeList({ title, tone, items, empty }: { title: string; tone: "ok" | "bad"; items: { id: string; question: string }[]; empty: string }) {
+  return (
+    <div>
+      <h3 className={cx("text-sm font-medium", tone === "ok" ? "text-ok" : "text-bad")}>{title} ({items.length})</h3>
+      {items.length === 0 ? <p className="mt-1 text-xs text-ink-faint">{empty}</p> : (
+        <ul className="mt-1 space-y-1 text-sm">
+          {items.map((c) => <li key={c.id}>{c.question}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["data"]> }) {
-  if (run.status === "running") return <Panel><Spinner label="Running evaluation" /></Panel>;
+  if (run.status === "running") {
+    const pr = run.config.progress;
+    return (
+      <Panel>
+        <Spinner label={pr ? `Running evaluation: ${pr.done} of ${pr.total} questions done` : "Running evaluation"} />
+        {pr?.waiting_s ? (
+          <p className="mt-2 text-sm text-ink-soft">
+            Pacing requests to stay under the API rate limit (waiting ~{pr.waiting_s}s). This is expected; the run continues on its own.
+          </p>
+        ) : null}
+      </Panel>
+    );
+  }
   if (run.status === "failed") return <InlineError error={new Error(run.error ?? "Evaluation failed.")} />;
   const m = run.metrics as EvalMetrics;
   const missing = run.config.missing_documents ?? [];
+  const incomplete = run.error;
+  const resume = useContinueEval();
   return (
     <div className="space-y-8">
+      {incomplete && (
+        <div className="space-y-2">
+          <Notice tone="bad">This run is incomplete: {incomplete} Questions that were not run are shown as errors below; the scores cover only the questions that ran.</Notice>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="primary" onClick={() => resume.mutate(run.id)} loading={resume.isPending}>Continue this run</Button>
+            <span className="text-sm text-ink-soft">Runs only the questions that did not finish, so questions already answered are not run again. If the API's daily limit was the problem, wait until it resets first.</span>
+          </div>
+          <InlineError error={resume.error} />
+        </div>
+      )}
       {missing.length > 0 && <Notice tone="bad">This run was missing {missing.length} dataset document(s): {missing.join(", ")}. Scores are not representative.</Notice>}
 
       <section>
@@ -118,7 +228,7 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
             <Metric label={`Section precision@${m.k}`} value={pct(m.retrieval.section_precision_at_k)} hint="Retrieved passages from needed sections" />
           </dl></Panel>
         )}
-        <p className="mt-2 text-xs text-ink-faint">Evidence returned for questions that should have no answer: {pct(m.retrieval.retrieval_for_unanswerable_rate)} (lower is better).</p>
+        <p className="mt-2 text-xs text-ink-faint">Abstention question with at least one retrieved chunk:{" "}{pct(m.retrieval.nonempty_retrieval_rate_on_abstain_cases)}.This measures retrieval presence, not evidence relevance.</p>
       </section>
 
       {m.end_to_end ? (
@@ -182,6 +292,16 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
                     {r.failure_reasons?.map((f) => <span key={f} className="mt-1 block max-w-[16rem] text-xs text-bad">{f}</span>)}
                     {r.response_type && <span className="mt-1 block text-xs text-ink-faint">{r.response_type.replace("_", " ")}</span>}
                     {r.error && <span className="mt-1 block text-xs text-bad">{r.error}</span>}
+                    {r.diagnostics?.partial_answer && <span className="mt-1 block text-xs text-ink-faint">partial answer: some claims could not be confirmed and were left out</span>}
+                    {r.passed === false && r.diagnostics && (
+                      <details className="mt-1 max-w-[16rem] text-xs text-ink-faint">
+                        <summary className="cursor-pointer">{r.response_type === "no_answer" ? "Why it declined" : "Details"}</summary>
+                        {r.diagnostics.decline_reason && <p className="mt-1">{r.diagnostics.decline_reason}</p>}
+                        {r.diagnostics.validation_issues?.map((i) => <p key={i} className="mt-1">{i}</p>)}
+                        {r.diagnostics.searches && <p className="mt-1">Searched: {r.diagnostics.searches.map((x) => `${x.query} (${x.found} found)`).join(" | ")}</p>}
+                        {r.diagnostics.evidence && <p className="mt-1">Model saw: {r.diagnostics.evidence.map((e) => `${e.document}${e.section ? ` > ${e.section}` : ""}`).join("; ") || "nothing"}</p>}
+                      </details>
+                    )}
                   </td>
                 </tr>
               ))}

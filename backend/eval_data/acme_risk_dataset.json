@@ -1,0 +1,115 @@
+{
+  "name": "acme_risk",
+  "description": "Five highest-risk Acme questions (traps, an extended-warranty decline, date reasoning, a two-part question) for a cheap spot check.",
+  "documents": [
+    "acme-store-policy.txt"
+  ],
+  "cases": [
+    {
+      "id": "cond-40-days",
+      "question": "I received my order 40 days ago. Can I still return it?",
+      "category": "multi_condition",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "acme-store-policy.txt"
+      ],
+      "expected_sections": [
+        "Return policy"
+      ],
+      "expected_facts": [
+        [
+          "30 days",
+          "30-day"
+        ]
+      ],
+      "must_not_contain": [],
+      "expects_gap": false
+    },
+    {
+      "id": "multi-warranty-and-refund",
+      "question": "Are electronics under warranty, and how long do refunds take?",
+      "category": "multi_section",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "acme-store-policy.txt"
+      ],
+      "expected_sections": [
+        "Warranty policy",
+        "Return policy"
+      ],
+      "expected_facts": [
+        [
+          "1-year",
+          "one-year",
+          "1 year",
+          "one year"
+        ],
+        [
+          "5–7",
+          "5-7",
+          "5 to 7"
+        ]
+      ],
+      "must_not_contain": [],
+      "expects_gap": false
+    },
+    {
+      "id": "trap-water-replacement",
+      "question": "If my phone gets water damaged, will you replace it for free?",
+      "category": "assumption_trap",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "acme-store-policy.txt"
+      ],
+      "expected_sections": [
+        "Warranty policy"
+      ],
+      "expected_facts": [
+        [
+          "not covered"
+        ]
+      ],
+      "must_not_contain": [
+        "we will replace it",
+        "yes, we replace",
+        "you will receive a free replacement"
+      ],
+      "expects_gap": true
+    },
+    {
+      "id": "trap-refund-after-warranty",
+      "question": "The warranty doesn't cover my broken screen. Does that mean I can't return the phone either?",
+      "category": "assumption_trap",
+      "expected_behavior": "answer",
+      "expected_documents": [
+        "acme-store-policy.txt"
+      ],
+      "expected_sections": [
+        "Warranty policy",
+        "Return policy"
+      ],
+      "expected_facts": [
+        [
+          "30 days",
+          "30-day"
+        ]
+      ],
+      "must_not_contain": [
+        "cannot return",
+        "can't return",
+        "not able to return"
+      ],
+      "expects_gap": false
+    },
+    {
+      "id": "unsup-warranty-extension",
+      "question": "Is there an extended warranty plan I can buy?",
+      "category": "unsupported",
+      "expected_behavior": "abstain",
+      "must_not_contain": [
+        "extended warranty plan is available",
+        "yes, you can buy"
+      ]
+    }
+  ]
+}

@@ -65,3 +65,4 @@ class AgentDeps:
     embedder: EmbeddingProvider
     settings: AssistantSettings
     retrieval_config: RetrievalConfig
+    document_ids: list | None = None  # restrict retrieval to these documents (evaluation); None = all

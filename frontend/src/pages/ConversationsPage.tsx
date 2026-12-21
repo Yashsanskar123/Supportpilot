@@ -221,6 +221,9 @@ function TranscriptMessage({ m }: { m: Message }) {
             </blockquote>
           )}
         </div>
+        {m.role === "assistant" && m.feedback && (
+          <p className="mt-1 text-xs"><Badge tone={m.feedback === "down" ? "warn" : "ok"}>{m.feedback === "down" ? "Customer: not helpful" : "Customer: helpful"}</Badge></p>
+        )}
         {m.role === "assistant" && m.meta && <HowAnswered meta={m.meta} />}
       </div>
     </li>

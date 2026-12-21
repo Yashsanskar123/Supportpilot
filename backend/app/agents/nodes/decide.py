@@ -76,11 +76,13 @@ def make_decide_response(deps: AgentDeps):
                     detail = "; ".join(validation["issues"]) if validation and validation.get("issues") else None
                     out.update(escalate("repeated_failure", f"{ESCALATION_REASON_TEXT['repeated_failure']} {detail or ''}".strip()))
                 else:
-                    why = (
-                        "validation_failed"
-                        if validation and not validation["passed"]
-                        else state.get("relevance_results", {}).get("reason", "model_declined")
-                    )
+                    relevance = state.get("relevance_results", {})
+                    if validation and not validation["passed"]:
+                        why = "validation_failed"
+                    elif relevance.get("sufficient", True):
+                        why = "model_declined"  # evidence was found, but the model said it cannot answer from it
+                    else:
+                        why = relevance.get("reason") or "no_relevant_chunks"
                     out.update(
                         response_type="no_answer",
                         final_response=s.no_answer_message,

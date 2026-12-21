@@ -7,6 +7,7 @@ from app.providers.llm.base import LLMMessage, LLMOutputError, LLMProvider, LLMR
 from app.providers.llm.groq import GroqProvider
 from app.providers.llm.mock import MockLLM
 from app.providers.llm.ollama import OllamaProvider
+from app.providers.llm.throttle import ThrottledLLM
 
 __all__ = [
     "GroqProvider",
@@ -16,6 +17,7 @@ __all__ = [
     "LLMResponse",
     "MockLLM",
     "OllamaProvider",
+    "ThrottledLLM",
     "TokenUsage",
     "build_llm",
     "get_llm",
@@ -40,6 +42,15 @@ def get_llm() -> LLMProvider:
         if _override is not None:
             return _override
     return build_llm(get_settings())
+
+
+def get_chat_llm() -> LLMProvider:
+    """Provider for live customer chat: a rate-limited remote model gets a SHORT retry (a few seconds, then give up
+    so the customer is never left waiting). No pacing: evaluation paces itself, chat answers one customer."""
+    llm = get_llm()
+    if llm.name != "groq" or isinstance(llm, ThrottledLLM):
+        return llm
+    return ThrottledLLM(llm, max_retries=2, max_single_wait_s=10.0)
 
 
 def set_llm(provider: LLMProvider | None) -> None:

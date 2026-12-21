@@ -11,13 +11,19 @@ import type {
   EvalRunDetail,
   EvalRunSummary,
   Escalation,
+  Insights,
+  Me,
   Message,
   Overview,
+  TeamMember,
   Page,
   SearchResult,
 } from "../types/api";
 
 export const useOverview = () => useQuery({ queryKey: ["overview"], queryFn: () => api.get<Overview>("/api/overview"), refetchInterval: 15000 });
+
+export const useInsights = (days = 30) =>
+  useQuery({ queryKey: ["insights", days], queryFn: () => api.get<Insights>(`/api/overview/insights?days=${days}`), refetchInterval: 30000 });
 
 // ---- documents (poll while anything is still being indexed)
 export const useDocuments = (q: string, status: string) =>
@@ -130,6 +136,16 @@ export const useStartEval = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["eval-runs"] }),
   });
 };
+export const useContinueEval = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<EvalRunSummary>(`/api/evaluation/runs/${id}/continue`),
+    onSuccess: (_run, id) => {
+      qc.invalidateQueries({ queryKey: ["eval-runs"] });
+      qc.invalidateQueries({ queryKey: ["eval-run", id] });
+    },
+  });
+};
 export const useSeedDataset = () => {
   const qc = useQueryClient();
   return useMutation({
@@ -138,5 +154,25 @@ export const useSeedDataset = () => {
       qc.invalidateQueries({ queryKey: ["eval-datasets"] });
       qc.invalidateQueries({ queryKey: ["documents"] });
     },
+  });
+};
+
+// ---- account and team
+// Keyed by email: signing out and in as someone else must never reuse the previous person's answer.
+export const useMe = (email: string | null) => useQuery({ queryKey: ["me", email], queryFn: () => api.get<Me>("/api/auth/me"), retry: false, staleTime: 60_000 });
+export const useTeam = () => useQuery({ queryKey: ["team"], queryFn: () => api.get<TeamMember[]>("/api/users") });
+export const useAddMember = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { email: string; password: string }) => api.post<TeamMember>("/api/users", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["team"] }),
+  });
+};
+export const useMemberAction = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action, password }: { id: string; action: "deactivate" | "reactivate" | "reset-password"; password?: string }) =>
+      api.post<TeamMember>(`/api/users/${id}/${action}`, action === "reset-password" ? { password } : undefined),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["team"] }),
   });
 };

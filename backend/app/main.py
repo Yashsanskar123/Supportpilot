@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app.api.routes import auth, chat, conversations, documents, escalation, evaluation, health, knowledge_base, overview, settings
+from app.api.routes import auth, chat, conversations, documents, escalation, evaluation, health, knowledge_base, overview, settings, users
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.security import hash_password
 from app.db.database import get_sessionmaker
 from app.db.models import User
+from app.providers.embeddings import warm_up_embedder
+from app.services.ingestion_service import recover_interrupted_documents
 from app.services.settings_service import get_assistant_settings
 
 logger = logging.getLogger(__name__)
@@ -43,8 +46,15 @@ async def lifespan(app: FastAPI):
     try:
         if bootstrap(s.admin_email, s.admin_password):
             logger.info("Created initial admin user %s", s.admin_email)
+        with get_sessionmaker()() as db:
+            recovered = recover_interrupted_documents(db)
+        if recovered:
+            logger.warning("Marked %d document(s) interrupted by the last shutdown as failed (re-index them)", recovered)
     except Exception:
         logger.exception("Startup bootstrap failed - has `alembic upgrade head` been run?")
+    if s.embedding_provider != "hash":
+        # In the background: the API starts at once, and the first customer does not wait for the model to load.
+        threading.Thread(target=warm_up_embedder, name="embedder-warmup", daemon=True).start()
     yield
 
 
@@ -59,7 +69,7 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
     register_exception_handlers(app)
-    for module in (health, auth, chat, documents, knowledge_base, conversations, escalation, settings, overview, evaluation):
+    for module in (health, auth, users, chat, documents, knowledge_base, conversations, escalation, settings, overview, evaluation):
         app.include_router(module.router)
     return app
 

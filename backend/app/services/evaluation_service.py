@@ -51,18 +51,62 @@ def start_run(db: Session, dataset_name: str, with_generation: bool, use_judge: 
     return run
 
 
+def unfinished(results: list[dict]) -> list[dict]:
+    """Rows without a scored answer: not run (quota stopped the run) or failed on a provider error."""
+    return [r for r in (results or []) if r.get("error")]
+
+
+def continue_run(db: Session, run_id: uuid.UUID) -> EvalRun:
+    """Re-queue an incomplete run so that only its unfinished questions are run. Finished rows are kept as they are."""
+    run = db.get(EvalRun, run_id)
+    if run is None:
+        raise NotFoundError("Evaluation run not found.")
+    if run.status == "running":
+        raise ConflictError("This run is still in progress.")
+    if run.status != "completed" or not unfinished(run.results):
+        raise ConflictError("Nothing to continue: every question in this run already has a result.")
+    run.status, run.error, run.finished_at = "running", None, None
+    run.config = {**(run.config or {}), "continuing": True, "resumed": int((run.config or {}).get("resumed", 0)) + 1}
+    db.commit()
+    return run
+
+
 def execute_run_background(run_id: uuid.UUID) -> None:
     with get_sessionmaker()() as db:
         run = db.get(EvalRun, run_id)
         if run is None:
             return
+        base_config = dict(run.config or {})
+        keep = {r["id"]: r for r in (run.results or []) if not r.get("error")} if base_config.get("continuing") else None
+
+        earlier = {r["id"]: r for r in (run.results or [])} if keep is not None else {}
+
+        def save_progress(done: int, total: int, results: list) -> None:
+            # Partial results are persisted after every question, so a crash or a spent quota never loses the work.
+            # While continuing, rows not reached yet stay as they were rather than disappearing.
+            seen = {r["id"] for r in results}
+            run.config = {**base_config, "progress": {"done": done, "total": total}}
+            run.results = list(results) + [r for rid, r in earlier.items() if rid not in seen]
+            db.commit()
+
+        def note_wait(seconds: float, reason: str) -> None:
+            progress = dict((run.config or {}).get("progress") or {})
+            run.config = {**base_config, "progress": {**progress, "waiting_s": round(seconds), "waiting_reason": reason}}
+            db.commit()
+
         try:
             report = run_evaluation(db, get_dataset(run.dataset_name),
-                                    with_generation=run.config.get("with_generation", True), use_judge=run.config.get("judge", False))
-            run.config, run.metrics, run.results = report["config"] | {"missing_documents": report["missing_documents"]}, report["metrics"], report["results"]
+                                    with_generation=base_config.get("with_generation", True), use_judge=base_config.get("judge", False),
+                                    on_progress=save_progress, on_wait=note_wait, keep=keep)
+            run.config = report["config"] | {"missing_documents": report["missing_documents"],
+                                             "rate_limit_retries": report["rate_limit_retries"],
+                                             "resumed": base_config.get("resumed", 0)}
+            run.metrics, run.results = report["metrics"], report["results"]
+            run.error = report["incomplete_reason"]  # set => completed, but some questions were not run
             run.status = "completed"
         except Exception as exc:  # recorded, not swallowed: the UI shows the error
             logger.exception("Evaluation run failed")
+            db.rollback()
             run.status, run.error = "failed", getattr(exc, "message", None) or f"{exc.__class__.__name__}"
         run.finished_at = datetime.now(timezone.utc)
         db.commit()

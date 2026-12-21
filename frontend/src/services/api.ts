@@ -98,7 +98,7 @@ export async function request<T>(path: string, opts: Options = {}): Promise<T> {
 export const api = {
   get: <T>(path: string, admin = true) => request<T>(path, { admin }),
   post: <T>(path: string, body?: unknown, admin = true) => request<T>(path, { method: "POST", body: body ?? {}, admin }),
-  put: <T>(path: string, body: unknown) => request<T>(path, { method: "PUT", body, admin: true }),
+  put: <T>(path: string, body: unknown, admin = true) => request<T>(path, { method: "PUT", body, admin }),
   del: <T>(path: string) => request<T>(path, { method: "DELETE", admin: true }),
   upload: <T>(path: string, file: File) => {
     const form = new FormData();

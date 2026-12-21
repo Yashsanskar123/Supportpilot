@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -89,6 +90,28 @@ def ingest_document(
         _log(doc, "error", message[:1000])
         db.commit()
     return doc
+
+
+def recover_interrupted_documents(db: Session) -> int:
+    """Indexing runs as an in-process background task, so a restart abandons it and the document would stay
+    'processing' forever. Called once at startup (single worker): mark those documents failed so the dashboard
+    shows a Re-index button instead of a spinner that never ends."""
+    stuck = list(
+        db.scalars(
+            select(Document).where(
+                Document.status.in_([DocumentStatus.PROCESSING.value, DocumentStatus.UPLOADED.value])
+            )
+        )
+    )
+    for doc in stuck:
+        message = "Indexing was interrupted by a server restart. Click Re-index to try again."
+        doc.status = DocumentStatus.FAILED.value
+        doc.error_message = message
+        doc.chunk_count = 0
+        _log(doc, "error", message)
+    if stuck:
+        db.commit()
+    return len(stuck)
 
 
 def process_document_background(document_id: uuid.UUID) -> None:

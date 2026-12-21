@@ -56,6 +56,14 @@ def start(body: RunRequest, background: BackgroundTasks, db: Session = Depends(g
     return _summary(run)
 
 
+@router.post("/runs/{run_id}/continue", status_code=202)
+def continue_run(run_id: uuid.UUID, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Finish an incomplete run (for example after a daily API quota ran out): only unfinished questions are run."""
+    run = svc.continue_run(db, run_id)
+    background.add_task(svc.execute_run_background, run.id)
+    return _summary(run)
+
+
 @router.get("/runs/{run_id}")
 def run_detail(run_id: uuid.UUID, db: Session = Depends(get_db)):
     run = db.get(EvalRun, run_id)
