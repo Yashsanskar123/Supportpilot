@@ -18,7 +18,11 @@ class EvalCase(BaseModel):
     expected_behavior: Literal["answer", "abstain", "escalate"]
     category: Category | None = None
     # Section labels (as shown in citations) whose chunks must reach the model; checks retrieval finer than a whole document.
+
     expected_sections: list[str] = Field(default_factory=list)
+    # Gold evidence anchors. Each inner list contains acceptable phrase variants
+    # that identify one required piece of evidence in a retrieved passage.
+    expected_evidence: list[list[str]] = Field(default_factory=list)
     # The reply must openly say that part of the question is not covered by the documents (a plain "I couldn't
     # find that" fallback, or an answer that ends with a "not specified" note). Checked structurally, not by wording.
     expects_gap: bool = False
@@ -30,6 +34,15 @@ class EvalCase(BaseModel):
     def _answer_cases_need_labels(self) -> "EvalCase":
         if self.expected_behavior == "answer" and not self.expected_documents:
             raise ValueError(f"case {self.id}: 'answer' cases need expected_documents")
+        if (
+            self.expected_behavior == "answer"
+            and not self.expected_evidence
+            and self.expected_facts
+        ):
+            self.expected_evidence = [
+                [fact] if isinstance(fact, str) else list(fact)
+                for fact in self.expected_facts
+            ]
         return self
 
 

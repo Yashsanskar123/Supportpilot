@@ -1,7 +1,7 @@
 import pytest
 
 from app.evaluation import metrics as m
-from app.evaluation.dataset import EvalDataset, load_dataset, EVAL_DATA_DIR
+from app.evaluation.dataset import EvalDataset, available_datasets, load_dataset, EVAL_DATA_DIR
 from app.evaluation.runner import run_evaluation
 from app.services.evaluation_service import seed_dataset_documents
 
@@ -29,6 +29,31 @@ def test_citation_metrics_and_percentile():
     assert m.citation_metrics([], ["a.md"]) == {"precision": 0.0, "hit": 0.0}
     assert m.percentile([10, 20, 30, 40], 50) == 20 and m.percentile([10, 20, 30, 40], 95) == 40 and m.percentile([], 50) is None
     assert m.mean([1.0, None, 3.0]) == 2.0 and m.mean([None]) is None
+
+
+@pytest.mark.parametrize(
+    ("expected", "passage"),
+    [
+        ("50,000", "50, 000"),
+        ("can't", "can’t"),
+        ("2%", "2 %"),
+    ],
+)
+def test_passage_evidence_normalization_handles_minor_formatting(expected, passage):
+    scores = m.passage_relevance_scores([passage], [[expected]], k=3)
+    assert scores == {"recall": 1.0, "precision": 1.0, "mrr": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("expected", "passage"),
+    [
+        ("50,000", "50,001"),
+        ("2%", "20%"),
+    ],
+)
+def test_passage_evidence_normalization_does_not_match_unrelated_numbers(expected, passage):
+    scores = m.passage_relevance_scores([passage], [[expected]], k=3)
+    assert scores == {"recall": 0.0, "precision": 0.0, "mrr": 0.0}
 
 
 def test_dataset_validation():
@@ -115,6 +140,25 @@ def test_acme_dataset_covers_every_required_category_and_its_document_exists():
                                               "unsupported", "ambiguous", "escalation"}
     assert all((EVAL_DATA_DIR / "docs" / d).exists() for d in ds.documents)
     assert len({c.id for c in ds.cases}) == len(ds.cases)
+    answerable = [c for c in ds.cases if c.expected_behavior == "answer"]
+    assert len(answerable) == 18
+    assert all(c.expected_evidence for c in answerable)
+    assert all(evidence for c in answerable for evidence in c.expected_evidence)
+    assert all(variant for c in answerable for evidence in c.expected_evidence for variant in evidence)
+
+
+def test_all_answerable_cases_get_evidence_annotations():
+    for path in available_datasets().values():
+        ds = load_dataset(path)
+        answerable = [c for c in ds.cases if c.expected_behavior == "answer"]
+        assert answerable
+        assert all(c.expected_evidence for c in answerable)
+        assert all(
+            variant
+            for c in answerable
+            for evidence in c.expected_evidence
+            for variant in evidence
+        )
 
 
 def test_section_metrics_exact_values():
@@ -194,4 +238,7 @@ def test_acme_retrieval_only_run_reports_section_level_numbers(db):
     out = run_evaluation(db, ds, with_generation=False)
     r = out["metrics"]["retrieval"]
     assert r["section_recall_at_k"] is not None and 0 <= r["section_recall_at_k"] <= 1
+    assert r["passage_recall_at_k"] is not None
+    assert r["passage_precision_at_k"] is not None
+    assert r["passage_mrr"] is not None
     assert out["metrics"]["cases"]["total"] == 29 and out["metrics"]["end_to_end"] is None

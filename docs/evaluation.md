@@ -31,12 +31,13 @@ End-to-end (cases run through the full agent):
 
 | Metric | Meaning |
 |---|---|
-| Fact coverage | Share of `expected_facts` groups found in the answer (each group lists acceptable phrasings). |
+| Fact coverage | Share of `expected_facts` groups found in the answer (each group lists acceptable phrasings). Matching is by whole word or number (`boundary-v2`, recorded in the run config): "30" is not found in "300" or "30.5", "18" not in "2018", "free" not in "carefree". A fact ending in a letter tolerates a plain inflection ("refund" matches "refunds"); a number may be followed by a unit ("30" matches "30C"). It is still a text check: it cannot tell "is free" from "is not free". Runs scored before this change used plain substring matching, so compare key-fact scores across that boundary with care. Missing facts are listed per question. |
 | Citation precision / hit rate | Share of cited documents that are expected ones, and whether at least one expected document was cited. |
 | Correct abstention rate | Cases that expect abstention where the system did not deliver an answer. |
 | Escalation behaviour | Cases that expect `escalate` where escalation was triggered. |
-| Groundedness | Only with `--judge`: an LLM scores whether claims are supported by the retrieved evidence. A model judging a model is a noisy signal; treat it as a trend, not a proof. |
-| Latency, tokens | Measured per case. Cost is estimated only when the provider reports usage and `LLM_PRICE_INPUT_PER_1M` / `LLM_PRICE_OUTPUT_PER_1M` are set; otherwise it is shown as unknown. |
+| Groundedness | Only with `--judge`: an LLM checks whether the answer is supported by the passages it **cites** (found by `chunk_id`, not by the [n] shown to the customer). A model judging a model is a noisy signal; treat it as a trend, not a proof. If the judge cannot run (rate limit, daily quota, unusable output, missing evidence) the answer is recorded as *not checked*, never as unsupported: it is left out of the rate, shown as errors and coverage next to it, and **Continue** runs only the check again, from the stored snapshot, without generating the answer a second time. |
+| Row snapshot | Every evaluated question stores its claims (with per-claim validation) and the full text of each retrieved passage, so a row can be reviewed or re-judged without the live database. It makes the stored results larger (roughly the size of the retrieved context per question). |
+| Latency, tokens | Measured per case. Judge tokens and latency are reported separately from the answer's own (`judge_tokens`, `estimated_judge_cost_usd`) and never added to answer tokens. Cost is estimated only when the provider reports usage and `LLM_PRICE_INPUT_PER_1M` / `LLM_PRICE_OUTPUT_PER_1M` are set; otherwise it is shown as unknown. |
 
 Averages ignore cases a metric doesn't apply to, and the number of contributing cases is reported alongside.
 

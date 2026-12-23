@@ -146,6 +146,16 @@ export const useContinueEval = () => {
     },
   });
 };
+export const useCancelEval = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<EvalRunSummary>(`/api/evaluation/runs/${id}/cancel`),
+    onSuccess: (_run, id) => {
+      qc.invalidateQueries({ queryKey: ["eval-runs"] });
+      qc.invalidateQueries({ queryKey: ["eval-run", id] });
+    },
+  });
+};
 export const useSeedDataset = () => {
   const qc = useQueryClient();
   return useMutation({

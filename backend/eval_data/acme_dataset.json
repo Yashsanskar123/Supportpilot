@@ -16,6 +16,12 @@
       "expected_sections": [
         "Return policy"
       ],
+      "expected_evidence": [
+        [
+          "Customers can return products within 30 days of delivery.",
+          "return products within 30 days"
+        ]
+      ],
       "expected_facts": [
         [
           "30 days",
@@ -35,6 +41,12 @@
       ],
       "expected_sections": [
         "Return policy"
+      ],
+      "expected_evidence": [
+        [
+          "Refunds are processed within 5–7 business days after inspection.",
+          "refunds are processed within 5-7 business days"
+        ]
       ],
       "expected_facts": [
         [
@@ -57,6 +69,12 @@
       "expected_sections": [
         "Shipping policy"
       ],
+      "expected_evidence": [
+        [
+          "Express shipping: 1–2 business days.",
+          "express shipping: 1-2 business days"
+        ]
+      ],
       "expected_facts": [
         [
           "1–2 business days",
@@ -78,6 +96,12 @@
       "expected_sections": [
         "Shipping policy"
       ],
+      "expected_evidence": [
+        [
+          "Orders above ₹999 qualify for free standard shipping.",
+          "above ₹999 qualify for free standard shipping"
+        ]
+      ],
       "expected_facts": [
         [
           "999"
@@ -96,6 +120,17 @@
       ],
       "expected_sections": [
         "Customer support"
+      ],
+      "expected_evidence": [
+        [
+          "Monday to Saturday",
+          "Monday through Saturday"
+        ],
+        [
+          "9 AM",
+          "9am",
+          "9:00"
+        ]
       ],
       "expected_facts": [
         [
@@ -122,6 +157,12 @@
       "expected_sections": [
         "Warranty policy"
       ],
+      "expected_evidence": [
+        [
+          "Electronic products have a 1-year manufacturer warranty.",
+          "electronic products have a 1 year manufacturer warranty"
+        ]
+      ],
       "expected_facts": [
         [
           "1-year",
@@ -144,6 +185,13 @@
       "expected_sections": [
         "Warranty policy"
       ],
+      "expected_evidence": [
+        [
+          "Physical damage and liquid damage are not covered.",
+          "physical damage",
+          "liquid damage"
+        ]
+      ],
       "expected_facts": [
         [
           "not covered"
@@ -162,6 +210,16 @@
       ],
       "expected_sections": [
         "Return policy"
+      ],
+      "expected_evidence": [
+        [
+          "Customers can return products within 30 days of delivery.",
+          "return products within 30 days"
+        ],
+        [
+          "Products must be unused and in original packaging.",
+          "unused and in original packaging"
+        ]
       ],
       "expected_facts": [
         [
@@ -182,6 +240,16 @@
       ],
       "expected_sections": [
         "Shipping policy"
+      ],
+      "expected_evidence": [
+        [
+          "Orders above ₹999 qualify for free standard shipping.",
+          "above ₹999 qualify for free standard shipping"
+        ],
+        [
+          "Standard shipping: 3–5 business days.",
+          "standard shipping: 3-5 business days"
+        ]
       ],
       "expected_facts": [
         [
@@ -205,6 +273,12 @@
       "expected_sections": [
         "Return policy"
       ],
+      "expected_evidence": [
+        [
+          "Customers can return products within 30 days of delivery.",
+          "return products within 30 days"
+        ]
+      ],
       "expected_facts": [
         [
           "30 days",
@@ -224,6 +298,16 @@
       ],
       "expected_sections": [
         "Return policy"
+      ],
+      "expected_evidence": [
+        [
+          "Products must be unused and in original packaging.",
+          "unused and in original packaging"
+        ],
+        [
+          "Products must be unused",
+          "unused"
+        ]
       ],
       "expected_facts": [
         [
@@ -247,6 +331,16 @@
       "expected_sections": [
         "Shipping policy",
         "Return policy"
+      ],
+      "expected_evidence": [
+        [
+          "Standard shipping: 3–5 business days.",
+          "standard shipping: 3-5 business days"
+        ],
+        [
+          "Customers can return products within 30 days of delivery.",
+          "return products within 30 days"
+        ]
       ],
       "expected_facts": [
         [
@@ -273,6 +367,16 @@
       "expected_sections": [
         "Warranty policy",
         "Return policy"
+      ],
+      "expected_evidence": [
+        [
+          "Electronic products have a 1-year manufacturer warranty.",
+          "electronic products have a 1 year manufacturer warranty"
+        ],
+        [
+          "Refunds are processed within 5–7 business days after inspection.",
+          "refunds are processed within 5-7 business days"
+        ]
       ],
       "expected_facts": [
         [
@@ -302,6 +406,16 @@
         "Customer support",
         "Shipping policy"
       ],
+      "expected_evidence": [
+        [
+          "Monday to Saturday",
+          "Monday through Saturday"
+        ],
+        [
+          "Express shipping: 1–2 business days.",
+          "express shipping: 1-2 business days"
+        ]
+      ],
       "expected_facts": [
         [
           "Monday to Saturday",
@@ -326,6 +440,13 @@
       ],
       "expected_sections": [
         "Warranty policy"
+      ],
+      "expected_evidence": [
+        [
+          "Physical damage and liquid damage are not covered.",
+          "liquid damage",
+          "not covered"
+        ]
       ],
       "expected_facts": [
         [
@@ -358,6 +479,13 @@
       "expected_sections": [
         "Warranty policy"
       ],
+      "expected_evidence": [
+        [
+          "Physical damage and liquid damage are not covered.",
+          "liquid damage",
+          "not covered"
+        ]
+      ],
       "expected_facts": [
         [
           "not covered"
@@ -380,6 +508,16 @@
       ],
       "expected_sections": [
         "Shipping policy"
+      ],
+      "expected_evidence": [
+        [
+          "Orders above ₹999 qualify for free standard shipping.",
+          "free standard shipping"
+        ],
+        [
+          "Express shipping: 1–2 business days.",
+          "express shipping"
+        ]
       ],
       "expected_facts": [
         [
@@ -404,6 +542,17 @@
       "expected_sections": [
         "Warranty policy",
         "Return policy"
+      ],
+      "expected_evidence": [
+        [
+          "Physical damage and liquid damage are not covered.",
+          "physical damage",
+          "not covered"
+        ],
+        [
+          "Customers can return products within 30 days of delivery.",
+          "return products within 30 days"
+        ]
       ],
       "expected_facts": [
         [

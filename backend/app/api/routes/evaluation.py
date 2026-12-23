@@ -25,7 +25,8 @@ class RunRequest(BaseModel):
 
 def _summary(r: EvalRun) -> dict:
     return {"id": str(r.id), "status": r.status, "dataset": r.dataset_name, "created_at": r.created_at, "finished_at": r.finished_at,
-            "error": r.error, "config": r.config, "metrics": r.metrics or None}
+            "error": r.error, "config": r.config, "metrics": r.metrics or None,
+            "cancel_requested": r.cancel_requested}
 
 
 @router.get("/datasets")
@@ -62,6 +63,11 @@ def continue_run(run_id: uuid.UUID, background: BackgroundTasks, db: Session = D
     run = svc.continue_run(db, run_id)
     background.add_task(svc.execute_run_background, run.id)
     return _summary(run)
+
+
+@router.post("/runs/{run_id}/cancel", status_code=202)
+def cancel(run_id: uuid.UUID, db: Session = Depends(get_db)):
+    return _summary(svc.cancel_run(db, run_id))
 
 
 @router.get("/runs/{run_id}")

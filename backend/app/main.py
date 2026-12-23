@@ -18,6 +18,7 @@ from app.core.security import hash_password
 from app.db.database import get_sessionmaker
 from app.db.models import User
 from app.providers.embeddings import warm_up_embedder
+from app.services.evaluation_service import recover_interrupted_evaluations
 from app.services.ingestion_service import recover_interrupted_documents
 from app.services.settings_service import get_assistant_settings
 
@@ -50,6 +51,10 @@ async def lifespan(app: FastAPI):
             recovered = recover_interrupted_documents(db)
         if recovered:
             logger.warning("Marked %d document(s) interrupted by the last shutdown as failed (re-index them)", recovered)
+        with get_sessionmaker()() as db:
+            recovered_evaluations = recover_interrupted_evaluations(db)
+        if recovered_evaluations:
+            logger.warning("Recovered %d interrupted evaluation run(s) as partial completed runs", recovered_evaluations)
     except Exception:
         logger.exception("Startup bootstrap failed - has `alembic upgrade head` been run?")
     if s.embedding_provider != "hash":

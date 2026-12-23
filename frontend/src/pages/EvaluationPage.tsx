@@ -2,8 +2,8 @@ import { FlaskConical, Play } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Badge, Button, EmptyState, ErrorState, InlineError, Notice, PageHeader, Panel, Spinner, StatusBadge, Toggle } from "../components/ui";
-import { useContinueEval, useEvalDatasets, useEvalRun, useEvalRuns, useSeedDataset, useStartEval } from "../hooks/queries";
-import type { EvalMetrics, EvalRunSummary } from "../types/api";
+import { useCancelEval, useContinueEval, useEvalDatasets, useEvalRun, useEvalRuns, useSeedDataset, useStartEval } from "../hooks/queries";
+import type { EvalMetrics, EvalRunSummary, EvalSnapshot } from "../types/api";
 import { caseChanges, comparabilityWarnings, formatChange, formatValue, metricRows, verdict } from "../utils/compare";
 import { cx, formatDateTime, ms, num, pct } from "../utils/format";
 
@@ -181,6 +181,8 @@ function ChangeList({ title, tone, items, empty }: { title: string; tone: "ok" |
 }
 
 function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["data"]> }) {
+  const cancel = useCancelEval();
+  const resume = useContinueEval();
   if (run.status === "running") {
     const pr = run.config.progress;
     return (
@@ -191,6 +193,12 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
             Pacing requests to stay under the API rate limit (waiting ~{pr.waiting_s}s). This is expected; the run continues on its own.
           </p>
         ) : null}
+        <div className="mt-4 flex justify-center">
+          <Button variant="danger" onClick={() => cancel.mutate(run.id)} loading={cancel.isPending || run.cancel_requested} disabled={run.cancel_requested}>
+            {run.cancel_requested ? "Cancellation requested…" : "Stop evaluation"}
+          </Button>
+        </div>
+        <InlineError error={cancel.error} />
       </Panel>
     );
   }
@@ -198,14 +206,18 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
   const m = run.metrics as EvalMetrics;
   const missing = run.config.missing_documents ?? [];
   const incomplete = run.error;
-  const resume = useContinueEval();
   return (
     <div className="space-y-8">
+      {run.status === "cancelled" && (
+        <Notice tone="bad">Evaluation cancelled. Showing partial metrics for {m.completed_cases ?? run.results.length} of {m.total_cases ?? run.results.length} questions.</Notice>
+      )}
       {incomplete && (
         <div className="space-y-2">
           <Notice tone="bad">This run is incomplete: {incomplete} Questions that were not run are shown as errors below; the scores cover only the questions that ran.</Notice>
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="primary" onClick={() => resume.mutate(run.id)} loading={resume.isPending}>Continue this run</Button>
+            <Button variant="primary" onClick={() => resume.mutate(run.id)} loading={resume.isPending}>
+              {run.status === "cancelled" ? "Continue unfinished questions" : "Continue this run"}
+            </Button>
             <span className="text-sm text-ink-soft">Runs only the questions that did not finish, so questions already answered are not run again. If the API's daily limit was the problem, wait until it resets first.</span>
           </div>
           <InlineError error={resume.error} />
@@ -214,7 +226,7 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
       {missing.length > 0 && <Notice tone="bad">This run was missing {missing.length} dataset document(s): {missing.join(", ")}. Scores are not representative.</Notice>}
 
       <section>
-        <h2 className="mb-1 text-base font-semibold">Retrieval</h2>
+        <h2 className="mb-1 text-base font-semibold">Retrieval – Document-Level</h2>
         <p className="mb-3 text-sm text-ink-soft">Measured over {m.cases.answer} answerable questions at K = {m.k}, matching on document.</p>
         <Panel><dl className="grid grid-cols-2 divide-line sm:grid-cols-4 sm:divide-x">
           <Metric label={`Recall@${m.k}`} value={pct(m.retrieval.recall_at_k)} hint="Expected documents that were retrieved" />
@@ -229,6 +241,16 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
           </dl></Panel>
         )}
         <p className="mt-2 text-xs text-ink-faint">Abstention question with at least one retrieved chunk:{" "}{pct(m.retrieval.nonempty_retrieval_rate_on_abstain_cases)}.This measures retrieval presence, not evidence relevance.</p>
+      </section>
+
+      <section>
+        <h2 className="mb-1 text-base font-semibold">Passage-Level Relevance</h2>
+        <p className="mb-3 text-sm text-ink-soft">Measures whether the retrieved passages contain the actual evidence concepts, not merely whether the expected document was retrieved.</p>
+        <Panel><dl className="grid grid-cols-1 divide-line sm:grid-cols-3 sm:divide-x">
+          <Metric label={`Passage Recall@${m.k}`} value={pct(m.retrieval.passage_recall_at_k)} hint="Expected evidence concepts found in the top retrieved passages" />
+          <Metric label={`Passage Precision@${m.k}`} value={pct(m.retrieval.passage_precision_at_k)} hint="Retrieved passages containing relevant evidence" />
+          <Metric label="Passage MRR" value={num(m.retrieval.passage_mrr)} hint="Rank of the first passage containing relevant evidence" />
+        </dl></Panel>
       </section>
 
       {m.end_to_end ? (
@@ -260,17 +282,23 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
             <Metric label="Citation precision" value={pct(m.end_to_end.citation_precision)} hint="Citations pointing at expected documents" />
           </dl></Panel>
           <Panel className="mt-3"><dl className="grid grid-cols-2 divide-line sm:grid-cols-4 sm:divide-x">
-            <Metric label="Passed validation" value={pct(m.end_to_end.groundedness.validation_pass_rate)} hint="Rule-based check of citations, numbers and wording" />
-            <Metric label="AI groundedness check" value={pct(m.end_to_end.groundedness.judge_supported_rate)} hint={m.end_to_end.groundedness.judge_note} />
+            <Metric label="Delivered answers passing validation" value={pct(m.end_to_end.groundedness.validation_pass_rate)} hint="The validator's delivery gate for answers that reached the user—not a measure of overall answer correctness" />
+            <Metric label="AI groundedness check" value={pct(m.end_to_end.groundedness.judge_supported_rate)} hint={judgeHint(m.end_to_end.groundedness)} />
             <Metric label="Declined correctly" value={pct(m.end_to_end.correct_abstention_rate)} hint="Unanswerable questions not answered" />
             <Metric label="Escalated correctly" value={pct(m.end_to_end.correct_escalation_rate)} />
           </dl></Panel>
           <Panel className="mt-3"><dl className="grid grid-cols-2 divide-line sm:grid-cols-4 sm:divide-x">
             <Metric label="Response time (median)" value={ms(m.end_to_end.latency_ms.p50)} hint={`95th percentile ${ms(m.end_to_end.latency_ms.p95)}`} />
-            <Metric label="Tokens used" value={m.end_to_end.tokens ? (m.end_to_end.tokens.prompt + m.end_to_end.tokens.completion).toLocaleString() : "n/a"} hint={m.end_to_end.tokens ? `${m.end_to_end.tokens.prompt.toLocaleString()} in, ${m.end_to_end.tokens.completion.toLocaleString()} out` : "The provider didn't report usage"} />
-            <Metric label="Estimated cost" value={m.end_to_end.estimated_cost_usd === null ? "n/a" : `$${m.end_to_end.estimated_cost_usd.toFixed(4)}`} hint={m.end_to_end.cost_note ?? undefined} />
+            <Metric label="Answer-generation tokens" value={m.end_to_end.tokens ? (m.end_to_end.tokens.prompt + m.end_to_end.tokens.completion).toLocaleString() : "n/a"} hint={m.end_to_end.tokens ? `${m.end_to_end.tokens.prompt.toLocaleString()} in, ${m.end_to_end.tokens.completion.toLocaleString()} out` : "The provider didn't report answer-generation usage"} />
+            <Metric label="Answer-generation cost" value={m.end_to_end.estimated_cost_usd == null ? "n/a" : `$${m.end_to_end.estimated_cost_usd.toFixed(4)}`} hint={m.end_to_end.cost_note ?? undefined} />
             <Metric label="Forbidden content" value={String(m.end_to_end.forbidden_content_violations)} hint="Answers containing text they must not (for example, injected instructions)" />
           </dl></Panel>
+          {(m.end_to_end.judge_tokens || m.end_to_end.estimated_judge_cost_usd != null) && (
+            <Panel className="mt-3"><dl className="grid grid-cols-2 divide-line sm:grid-cols-2 sm:divide-x">
+              <Metric label="Evaluation-judge tokens" value={m.end_to_end.judge_tokens ? (m.end_to_end.judge_tokens.prompt + m.end_to_end.judge_tokens.completion).toLocaleString() : "n/a"} hint={m.end_to_end.judge_tokens ? `${m.end_to_end.judge_tokens.calls} judge call(s); ${m.end_to_end.judge_tokens.prompt.toLocaleString()} in, ${m.end_to_end.judge_tokens.completion.toLocaleString()} out` : "The provider didn't report judge usage"} />
+              <Metric label="Evaluation-judge cost" value={m.end_to_end.estimated_judge_cost_usd == null ? "n/a" : `$${m.end_to_end.estimated_judge_cost_usd.toFixed(4)}`} hint="Estimated cost of the groundedness judge only" />
+            </dl></Panel>
+          )}
         </section>
       ) : (
         <p className="text-sm text-ink-soft">This was a retrieval-only run, so there are no answer metrics.</p>
@@ -292,7 +320,18 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
                     {r.failure_reasons?.map((f) => <span key={f} className="mt-1 block max-w-[16rem] text-xs text-bad">{f}</span>)}
                     {r.response_type && <span className="mt-1 block text-xs text-ink-faint">{r.response_type.replace("_", " ")}</span>}
                     {r.error && <span className="mt-1 block text-xs text-bad">{r.error}</span>}
+                    {r.judge?.status === "error" && <span className="mt-1 block max-w-[16rem] text-xs font-medium text-ink-soft">Groundedness check did not run: {r.judge.error ?? "unknown error"}. Continue runs it again.</span>}
+                    {r.judge?.status === "ok" && r.judge.supported === false && r.judge.unsupported_claims.map((c) => <span key={c} className="mt-1 block max-w-[16rem] text-xs text-bad">Not supported by the cited text: {c}</span>)}
+                    {r.facts_missing && r.facts_missing.length > 0 && <span className="mt-1 block max-w-[16rem] text-xs text-ink-faint">Missing facts: {r.facts_missing.join("; ")}</span>}
                     {r.diagnostics?.partial_answer && <span className="mt-1 block text-xs text-ink-faint">partial answer: some claims could not be confirmed and were left out</span>}
+                    {r.snapshot ? (
+                      <SnapshotDetails snapshot={r.snapshot} />
+                    ) : r.response_type === "answer" || r.answer !== undefined ? (
+                      <details className="mt-1 max-w-[32rem] text-xs text-ink-faint">
+                        <summary className="cursor-pointer">Claims & evidence details</summary>
+                        <p className="mt-2">Snapshot unavailable for this historical run.</p>
+                      </details>
+                    ) : null}
                     {r.passed === false && r.diagnostics && (
                       <details className="mt-1 max-w-[16rem] text-xs text-ink-faint">
                         <summary className="cursor-pointer">{r.response_type === "no_answer" ? "Why it declined" : "Details"}</summary>
@@ -311,6 +350,94 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
       </section>
     </div>
   );
+}
+
+function SnapshotDetails({ snapshot }: { snapshot: EvalSnapshot }) {
+  const citedChunkIds = new Set(snapshot.citations.map((c) => c.chunk_id));
+  const citedEvidence = snapshot.evidence.filter((e) => citedChunkIds.has(e.chunk_id));
+  const otherEvidence = snapshot.evidence.filter((e) => !citedChunkIds.has(e.chunk_id));
+  const citationFor = (chunkId: string) => snapshot.citations.filter((c) => c.chunk_id === chunkId);
+
+  return (
+    <details className="mt-1 max-w-[32rem] text-xs text-ink-faint">
+      <summary className="cursor-pointer">Claims & evidence details</summary>
+      <div className="mt-2 space-y-3">
+        <p>Snapshot version {snapshot.version}</p>
+
+        <section>
+          <h4 className="font-medium text-ink-soft">Generated claims</h4>
+          {snapshot.claims.length === 0 ? <p className="mt-1">No claims were recorded.</p> : (
+            <ul className="mt-1 space-y-2">
+              {snapshot.claims.map((claim, i) => (
+                <li key={`${claim.text}-${i}`} className="rounded border border-line p-2">
+                  <p className="text-ink">{claim.text}</p>
+                  <p className="mt-1">Validation: <Badge tone={claim.passed ? "ok" : "bad"}>{claim.passed ? "Passed" : "Failed"}</Badge> · {claim.basis} · sources {claim.sources.join(", ") || "none"} · coverage {claim.coverage.toFixed(2)}</p>
+                  {claim.supporting_sentence && <p className="mt-1">Supporting sentence: {claim.supporting_sentence}</p>}
+                  {claim.verifier && <p className="mt-1">Verifier: {claim.verifier}</p>}
+                  {claim.issues.length > 0 && <p className="mt-1">Issues: {claim.issues.join("; ")}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section>
+          <h4 className="font-medium text-ink-soft">Citation mapping</h4>
+          {snapshot.citations.length === 0 ? <p className="mt-1">No citations were recorded.</p> : (
+            <ul className="mt-1 space-y-1">
+              {snapshot.citations.map((citation) => (
+                <li key={`${citation.display}-${citation.chunk_id}`}>[{citation.display}] → evidence {citation.evidence_n ?? "n/a"} · chunk <code>{citation.chunk_id}</code></li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <EvidenceList title="Cited evidence" evidence={citedEvidence} citationFor={citationFor} />
+        <EvidenceList title="Other retrieved evidence" evidence={otherEvidence} citationFor={citationFor} />
+      </div>
+    </details>
+  );
+}
+
+function EvidenceList({
+  title,
+  evidence,
+  citationFor,
+}: {
+  title: string;
+  evidence: EvalSnapshot["evidence"];
+  citationFor: (chunkId: string) => EvalSnapshot["citations"];
+}) {
+  return (
+    <section>
+      <h4 className="font-medium text-ink-soft">{title}</h4>
+      {evidence.length === 0 ? <p className="mt-1">None.</p> : (
+        <ul className="mt-1 space-y-2">
+          {evidence.map((e) => {
+            const citations = citationFor(e.chunk_id);
+            return (
+              <li key={e.chunk_id} className="rounded border border-line p-2">
+                <p className="text-ink">Evidence {e.n} · {e.document}{e.section ? ` > ${e.section}` : ""}{e.page != null ? ` · page ${e.page}` : ""}</p>
+                <p>Chunk <code>{e.chunk_id}</code></p>
+                {citations.length > 0 && <p>Cited as {citations.map((c) => `[${c.display}]`).join(", ")}</p>}
+                {citations.some((c) => c.highlights.length > 0) && (
+                  <p>Highlights: {citations.flatMap((c) => c.highlights).join("; ")}</p>
+                )}
+                <p className="mt-1 whitespace-pre-wrap text-ink-soft">{e.text}</p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function judgeHint(g: NonNullable<EvalMetrics["end_to_end"]>["groundedness"]): string {
+  if (!g.judge) return g.judge_note;
+  const j = g.judge;
+  const base = `Checked ${j.evaluated} of ${j.delivered_answers} answers`;
+  return j.errors > 0 ? `${base}; ${j.errors} could not be checked and are not counted. Continue to run them.` : base;
 }
 
 function ReciprocalChip({ v }: { v: number | null | undefined }) {

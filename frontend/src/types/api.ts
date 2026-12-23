@@ -200,15 +200,58 @@ export interface EvalDataset {
   missing_documents: string[];
 }
 
+export interface EvalSnapshotClaim {
+  text: string;
+  basis: string;
+  sources: number[];
+  passed: boolean;
+  issues: string[];
+  coverage: number;
+  supporting_sentence: string | null;
+  verifier: string | null;
+}
+
+export interface EvalSnapshotEvidence {
+  n: number;
+  chunk_id: string;
+  document: string;
+  page: number | null;
+  section: string | null;
+  text: string;
+}
+
+export interface EvalSnapshotCitation {
+  display: number;
+  chunk_id: string;
+  evidence_n: number | null;
+  document: string;
+  section: string | null;
+  highlights: string[];
+}
+
+export interface EvalSnapshot {
+  version: number;
+  claims: EvalSnapshotClaim[];
+  evidence: EvalSnapshotEvidence[];
+  citations: EvalSnapshotCitation[];
+}
+
 export interface EvalMetrics {
   k: number;
   cases: { total: number; answer: number; abstain: number; escalate: number };
+  partial?: boolean;
+  cancelled?: boolean;
+  completed_cases?: number;
+  total_cases?: number;
   retrieval: {
     recall_at_k: number | null;
     precision_at_k: number | null;
     mrr: number | null;
     section_recall_at_k?: number | null;
     section_precision_at_k?: number | null;
+    passage_recall_at_k?: number | null;
+    passage_precision_at_k?: number | null;
+    passage_mrr?: number | null;
     nonempty_retrieval_rate_on_abstain_cases: number | null;    mean_latency_ms: number | null;
   };
   end_to_end: null | {
@@ -223,24 +266,33 @@ export interface EvalMetrics {
     fact_coverage: number | null;
     citation_precision: number | null;
     citation_hit_rate: number | null;
-    groundedness: { validation_pass_rate: number | null; judge_supported_rate: number | null; judge_note: string };
+    groundedness: {
+      validation_pass_rate: number | null;
+      judge_supported_rate: number | null;
+      judge_note: string;
+      /** How much of judge_supported_rate rests on real verdicts. Answers whose judge failed are not in the rate. */
+      judge?: { evaluated: number; errors: number; delivered_answers: number; coverage: number | null; unsupported_answers: number; latency_ms_p50: number | null } | null;
+    };
     correct_abstention_rate: number | null;
     correct_escalation_rate: number | null;
     forbidden_content_violations: number;
     latency_ms: { mean: number | null; p50: number | null; p95: number | null };
     tokens: { reported_for_cases: number; prompt: number; completion: number } | null;
+    judge_tokens?: { calls: number; prompt: number; completion: number } | null;
     estimated_cost_usd: number | null;
+    estimated_judge_cost_usd?: number | null;
     cost_note: string | null;
   };
 }
 
 export interface EvalRunSummary {
   id: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "cancelled" | "failed";
   dataset: string;
   created_at: string;
   finished_at: string | null;
   error: string | null;
+  cancel_requested: boolean;
   config: Record<string, unknown> & {
     missing_documents?: string[];
     rate_limit_retries?: number;
@@ -282,6 +334,11 @@ export interface EvalCaseResult {
   latency_ms?: number;
   error?: string;
   judge_supported?: boolean | null;
+  judge_unsupported_claims?: string[];
+  /** Outcome of the AI groundedness check. "error" means it could not run: not a verdict, and not a failed answer. */
+  judge?: { status: "ok" | "error" | "skipped"; supported: boolean | null; unsupported_claims: string[]; error: string | null; error_type: string | null } | null;
+  facts_missing?: string[];
+  snapshot?: EvalSnapshot | null;
 }
 
 export interface EvalRunDetail extends EvalRunSummary {

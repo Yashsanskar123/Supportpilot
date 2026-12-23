@@ -90,6 +90,7 @@ export function comparabilityWarnings(a: EvalRunSummary, b: EvalRunSummary): str
   const out: string[] = [];
   if (a.dataset !== b.dataset) out.push(`They used different datasets (${a.dataset} and ${b.dataset}), so the questions differ.`);
   if ((a.config.with_generation === false) !== (b.config.with_generation === false)) out.push("One run included generated answers and the other was retrieval only.");
+  if (a.config.fact_match !== b.config.fact_match) out.push("The key-fact check was tightened between these runs (whole words and numbers only), so key-fact scores are not directly comparable.");
   if (a.error || b.error) out.push("One of the runs is incomplete, so its scores cover only the questions that ran.");
   const total = b.metrics?.cases.total ?? 0;
   if (total > 0 && total < 30) out.push(`With ${total} questions, one question is worth about ${Math.round(100 / total)} points, and the model's wording varies from run to run. Treat small changes as noise.`);

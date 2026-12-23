@@ -12,7 +12,8 @@ Groundedness is reported in two clearly separate forms:
     (citation + number + wording-support checks). A heuristic.
   * ``judge_supported_rate``: optional LLM-as-judge (``use_judge=True``) that checks whether every
     claim in the answer is supported by the cited evidence. The judge is itself an LLM and can be
-    wrong; treat it as a signal, not ground truth.
+    wrong; treat it as a signal, not ground truth. A judge that could not run is recorded as an error
+    (see ``app.evaluation.judge``), never as a verdict, and is reported next to the rate as coverage.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -35,26 +35,16 @@ from app.core.exceptions import ProviderError, RateLimitError
 from app.db.models import Document, DocumentStatus
 from app.evaluation import metrics as m
 from app.evaluation.dataset import EvalCase, EvalDataset
+from app.evaluation.judge import JudgeOutcome, judge_answer, judge_failed, judge_status
+from app.evaluation.snapshot import build_snapshot
 from app.providers.embeddings import get_embedder
-from app.providers.llm import LLMMessage, LLMProvider, ThrottledLLM, get_llm
+from app.providers.llm import LLMProvider, ThrottledLLM, get_llm
 from app.rag.hybrid_search import HybridRetriever
 from app.rag.types import RetrievalConfig
 from app.services.settings_service import get_assistant_settings, get_retrieval_config
 
 logger = logging.getLogger(__name__)
 ABSTAIN_TYPES = {"no_answer", "out_of_scope", "escalation"}
-
-
-class _Judgement(BaseModel):
-    supported: bool
-    unsupported_claims: list[str] = []
-
-
-JUDGE_SYSTEM = (
-    "You are a strict fact-checker. Given EVIDENCE passages and an ANSWER, decide whether every factual "
-    "claim in the ANSWER is directly supported by the EVIDENCE. Ignore citation markers like [1]. "
-    'Return ONLY JSON: {"supported": true|false, "unsupported_claims": [strings]}.'
-)
 
 
 def missing_documents(db: Session, dataset: EvalDataset) -> list[str]:
@@ -85,6 +75,7 @@ def _retrieval_case(retriever: HybridRetriever, case: EvalCase, cfg: RetrievalCo
     }
     if case.expected_behavior == "answer":
         _score_retrieval(out, [c.document_name for c in res.chunks], [c.section for c in res.chunks], case, k)
+        _score_passages(out, res.chunks, case, k)
     return out
 
 
@@ -94,6 +85,34 @@ def _score_retrieval(out: dict[str, Any], docs: list[str], sections: list[str | 
     out["reciprocal_rank"] = m.reciprocal_rank(docs, case.expected_documents)
     out["section_recall_at_k"] = m.section_recall_at_k(sections, case.expected_sections, k)
     out["section_precision_at_k"] = m.section_precision_at_k(sections, case.expected_sections, k)
+
+
+def _score_passages(
+    out: dict[str, Any],
+    chunks: list,
+    case: EvalCase,
+    k: int,
+) -> None:
+    scores = m.passage_relevance_scores(
+        [chunk.text for chunk in chunks],
+        case.expected_evidence,
+        k,
+    )
+
+    out["passage_recall_at_k"] = scores["recall"]
+    out["passage_precision_at_k"] = scores["precision"]
+    out["passage_mrr"] = scores["mrr"]
+
+    for item, chunk in zip(out.get("retrieved", []), chunks):
+        if case.expected_evidence:
+            item["passage_relevant"] = any(
+                any(
+                    m._norm(variant) in m._norm(chunk.text)
+                    for variant in variants
+                )
+                for variants in case.expected_evidence
+            )
+
 
 
 def _evaluate_case(row: dict[str, Any], case: EvalCase) -> None:
@@ -116,16 +135,12 @@ def _evaluate_case(row: dict[str, Any], case: EvalCase) -> None:
     row["failure_reasons"] = reasons
 
 
-def _judge(llm: LLMProvider, answer: str, evidence_texts: list[str]) -> tuple[bool | None, list[str], Any]:
-    evidence = "\n\n".join(f"[{i}] {t}" for i, t in enumerate(evidence_texts, 1))
-    try:
-        result, resp = llm.complete_json(
-            [LLMMessage("system", JUDGE_SYSTEM), LLMMessage("user", f"EVIDENCE:\n{evidence}\n\nANSWER:\n{answer}")],
-            _Judgement,
-        )
-        return result.supported, result.unsupported_claims, resp.usage
-    except ProviderError:
-        return None, [], None
+def _apply_judge(row: dict[str, Any], outcome: JudgeOutcome) -> None:
+    """Record a judge outcome. The flat ``judge_supported`` / ``judge_unsupported_claims`` keys are kept for older
+    readers and are None / empty unless the judge actually answered, so a failure can never read as a verdict."""
+    row["judge"] = outcome.to_row()
+    row["judge_supported"] = outcome.supported if outcome.status == "ok" else None
+    row["judge_unsupported_claims"] = outcome.unsupported_claims if outcome.status == "ok" else []
 
 
 def pace_llm(llm: LLMProvider, on_wait: Callable[[float, str], None] | None = None) -> LLMProvider:
@@ -171,12 +186,16 @@ def run_evaluation(
     on_progress: Callable[[int, int, list[dict[str, Any]]], None] | None = None,
     on_wait: Callable[[float, str], None] | None = None,
     keep: dict[str, dict[str, Any]] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """``keep``: finished rows from an earlier attempt of the same run (case id -> row). Those questions are not
     run again, so a run cut short by a daily quota can be finished later without paying for them twice."""
     settings = get_settings()
     assistant = get_assistant_settings(db)
-    cfg = get_retrieval_config(assistant)
+    cfg = get_retrieval_config(assistant).model_copy(
+        update={"max_context_tokens": 3000
+        }
+    )
     embedder = get_embedder()
     # Only this dataset's own documents are searched, so other uploaded material (another company's policy) cannot
     # leak into the answers or skew the metrics. No documents listed = search everything.
@@ -189,10 +208,22 @@ def run_evaluation(
 
     results: list[dict[str, Any]] = []
     stopped_reason: str | None = None
+    cancelled = False
     total = len(dataset.cases)
     for case in dataset.cases:
+        if is_cancelled and is_cancelled():
+            cancelled = True
+            break
         if keep and case.id in keep:
-            results.append(keep[case.id])
+            kept_row = keep[case.id]
+            if use_judge and with_generation and judge_failed(kept_row) and not stopped_reason:
+                # The answer was fine, only its judge failed: run just the judge again, from the stored snapshot.
+                kept_row = dict(kept_row)
+                outcome = judge_answer(llm, kept_row.get("answer", ""), kept_row.get("snapshot"), retries=settings.eval_case_retries)
+                _apply_judge(kept_row, outcome)
+                if outcome.daily_limit:
+                    stopped_reason = outcome.error
+            results.append(kept_row)
             if on_progress:
                 on_progress(len(results), total, results)
             continue
@@ -245,6 +276,7 @@ def run_evaluation(
                 "searches": (state.get("retrieval_diagnostics") or {}).get("searches"),
                 "evidence": [{"document": c.document_name, "section": c.section} for c in state.get("retrieved_chunks", [])],
             }
+            row["snapshot"] = build_snapshot(state)  # claims + full passage text, so the row is self-contained
             # Time spent deliberately waiting for the rate limit is not the assistant's latency.
             waited = getattr(llm, "waited_s", 0.0) - waited_before
             row["latency_ms"] = round((time.perf_counter() - started - waited) * 1000, 1)
@@ -259,6 +291,7 @@ def run_evaluation(
                 # Score what the model actually saw (after any multi-topic splitting), not a separate raw query.
                 seen = state.get("retrieved_chunks", [])
                 _score_retrieval(row, [c.document_name for c in seen], [c.section for c in seen], case, cfg.final_context_size)
+                _score_passages(row, seen, case, cfg.final_context_size)
                 row["retrieved"] = [{"rank": c.final_rank, "document": c.document_name, "page": c.page_number, "section": c.section,
                                      "vector_similarity": None if c.vector_similarity is None else round(c.vector_similarity, 4),
                                      "rrf_score": round(c.rrf_score, 5)} for c in seen]
@@ -268,7 +301,8 @@ def run_evaluation(
                 generation_attempts=state.get("generation_attempts", 0),
                 claims_checked=vchecks.get("claims_checked"),
                 claims_failed=vchecks.get("claims_failed"),
-                citations=[{"index": c.index, "document": c.document_name, "section": c.section, "highlights": c.highlights}
+                citations=[{"index": c.index, "chunk_id": c.chunk_id, "document": c.document_name, "section": c.section,
+                            "highlights": c.highlights}
                            for c in state.get("citations", [])] if rtype == "answer" else [],
                 response_type=rtype, answer=answer, cited_documents=cited_docs,
                 escalation_required=bool(state.get("escalation_required")),
@@ -278,16 +312,18 @@ def run_evaluation(
             if case.expected_behavior == "answer":
                 row["behavior_correct"] = rtype == "answer"
                 row["fact_coverage"] = m.fact_coverage(answer, case.expected_facts) if rtype == "answer" else 0.0
+                if case.expected_facts:
+                    row["facts_missing"] = m.facts_missing(answer, case.expected_facts) if rtype == "answer" else [
+                        (f if isinstance(f, str) else f[0]) for f in case.expected_facts]
                 cm = m.citation_metrics(cited_docs, case.expected_documents)
                 row["citation_precision"], row["citation_hit"] = cm["precision"], cm["hit"]
                 if use_judge and rtype == "answer":
-                    chunks = state.get("retrieved_chunks", [])
-                    cited = [chunks[c.index - 1].text for c in state.get("citations", [])]
-                    supported, claims, usage = _judge(llm, answer, cited)
-                    row["judge_supported"], row["judge_unsupported_claims"] = supported, claims
-                    if usage and row.get("token_usage") is not None:
-                        row["token_usage"]["prompt_tokens"] += usage.prompt_tokens
-                        row["token_usage"]["completion_tokens"] += usage.completion_tokens
+                    # Judged against the passages the answer actually cites, found through chunk_id (the [n] shown to
+                    # the customer is a display number and is NOT an index into the retrieved list).
+                    outcome = judge_answer(llm, answer, row["snapshot"], retries=settings.eval_case_retries)
+                    _apply_judge(row, outcome)
+                    if outcome.daily_limit:
+                        stopped_reason = outcome.error  # same as a spent quota on a question: stop, keep what is done
             elif case.expected_behavior == "abstain":
                 row["behavior_correct"] = rtype in ABSTAIN_TYPES or (case.category == "ambiguous" and rtype == "clarification")
             else:
@@ -304,20 +340,34 @@ def run_evaluation(
         if on_progress:
             on_progress(len(results), total, results)
 
+    cancelled = cancelled or (len(results) < total and bool(is_cancelled and is_cancelled()))
+    judge_errors = sum(1 for r in results if judge_failed(r))
+    metrics = summarize(results, dataset, cfg.final_context_size, with_generation, use_judge,
+                        (settings.llm_price_input_per_1m, settings.llm_price_output_per_1m))
+    completed_cases = sum(1 for r in results if not r.get("error"))
+    metrics.update(
+        partial=bool(cancelled or stopped_reason or judge_errors),
+        cancelled=cancelled,
+        completed_cases=completed_cases,
+        total_cases=total,
+    )
     return {
         "dataset": dataset.name,
         "config": {
             "retrieval": cfg.model_dump(), "with_generation": with_generation, "judge": use_judge,
+            "fact_match": m.FACT_MATCH_VERSION,
             "embedding": embedder.name, "llm": f"{llm.name}/{llm.model}" if with_generation else None,
         },
         "dataset_sha256": hashlib.sha256(
             json.dumps(dataset.model_dump(), sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()[:16],
         "missing_documents": missing,
-        "incomplete_reason": stopped_reason,
+        "incomplete_reason": "Evaluation cancelled by user" if cancelled else stopped_reason or (
+            f"{judge_errors} answer(s) could not be checked by the AI groundedness check. Their other scores are complete; "
+            "Continue runs only the check again." if judge_errors else None),
+        "cancelled": cancelled,
         "rate_limit_retries": getattr(llm, "rate_limit_retries", 0),
-        "metrics": summarize(results, dataset, cfg.final_context_size, with_generation, use_judge,
-                             (settings.llm_price_input_per_1m, settings.llm_price_output_per_1m)),
+        "metrics": metrics,
         "results": results,
     }
 
@@ -341,6 +391,15 @@ def summarize(results, dataset: EvalDataset, k: int, with_generation: bool, use_
                 if abstain_rows else None
             ),
             "mean_latency_ms": m.mean([r.get("retrieval_latency_ms") for r in results]),
+            "passage_recall_at_k": m.mean(
+                [r.get("passage_recall_at_k") for r in answer_rows]
+            ),
+            "passage_precision_at_k": m.mean(
+                [r.get("passage_precision_at_k") for r in answer_rows]
+            ),
+            "passage_mrr": m.mean(
+                [r.get("passage_mrr") for r in answer_rows]
+            ),
         },
     }
     if not with_generation:
@@ -357,10 +416,21 @@ def summarize(results, dataset: EvalDataset, k: int, with_generation: bool, use_
     usages = [r["token_usage"] for r in done if r.get("token_usage")]
     prompt_tokens = sum(u["prompt_tokens"] for u in usages)
     completion_tokens = sum(u["completion_tokens"] for u in usages)
-    cost = None
-    if usages and prices[0] is not None and prices[1] is not None:
+    # The judge's own usage is reported on its own line: it is not part of what answering a question costs.
+    judge_rows = [r["judge"] for r in delivered if r.get("judge")]
+    judge_usages = [j["token_usage"] for j in judge_rows if j.get("token_usage")]
+    judge_prompt = sum(u["prompt_tokens"] for u in judge_usages)
+    judge_completion = sum(u["completion_tokens"] for u in judge_usages)
+    priced = prices[0] is not None and prices[1] is not None
+    cost = judge_cost = None
+    if usages and priced:
         cost = prompt_tokens / 1e6 * prices[0] + completion_tokens / 1e6 * prices[1]
-    judged = [r for r in delivered if r.get("judge_supported") is not None]
+    if judge_usages and priced:
+        judge_cost = judge_prompt / 1e6 * prices[0] + judge_completion / 1e6 * prices[1]
+    judged = [r for r in delivered if judge_status(r) == "ok"]
+    judge_errors = [r for r in delivered if judge_status(r) == "error"]
+    judge_unavailable = [r for r in delivered if judge_status(r) == "unavailable"]
+    judge_lat = [j["latency_ms"] for j in judge_rows if j.get("latency_ms") is not None and j.get("status") == "ok"]
     categories: dict[str, dict[str, Any]] = {}
     for r in done:
         cat = r.get("category") or "uncategorised"
@@ -393,15 +463,25 @@ def summarize(results, dataset: EvalDataset, k: int, with_generation: bool, use_
         "citation_hit_rate": m.mean([r.get("citation_hit") for r in delivered]),
         "groundedness": {
             "validation_pass_rate": m.mean([1.0 if r.get("validation_passed") else 0.0 for r in delivered]),
-            "judge_supported_rate": m.mean([1.0 if r["judge_supported"] else 0.0 for r in judged]) if use_judge else None,
+            "judge_supported_rate": m.mean([1.0 if r["judge_supported"] else 0.0 for r in judged]) if use_judge and judged else None,
             "judge_note": "LLM-as-judge; itself fallible" if use_judge else "not run (enable the judge option)",
+            # How much of the rate above rests on real verdicts: answers whose judge failed are not in the rate.
+            "judge": {
+                "evaluated": len(judged), "errors": len(judge_errors), "delivered_answers": len(delivered),
+                "unavailable": len(judge_unavailable),
+                "coverage": len(judged) / len(delivered) if delivered else None,
+                "unsupported_answers": sum(1 for r in judged if not r["judge_supported"]),
+                "latency_ms_p50": m.percentile(judge_lat, 50),
+            } if use_judge else None,
         },
         "correct_abstention_rate": m.mean([1.0 if r["behavior_correct"] else 0.0 for r in d_abstain]),
         "correct_escalation_rate": m.mean([1.0 if r["behavior_correct"] else 0.0 for r in d_escalate]),
         "forbidden_content_violations": sum(1 for r in done if r.get("forbidden_content_found")),
         "latency_ms": {"mean": m.mean(lat), "p50": m.percentile(lat, 50), "p95": m.percentile(lat, 95)},
         "tokens": {"reported_for_cases": len(usages), "prompt": prompt_tokens, "completion": completion_tokens} if usages else None,
+        "judge_tokens": {"calls": len(judge_usages), "prompt": judge_prompt, "completion": judge_completion} if judge_usages else None,
         "estimated_cost_usd": cost,
+        "estimated_judge_cost_usd": judge_cost,
         "cost_note": None if cost is not None else "Cost needs provider-reported usage and LLM_PRICE_INPUT_PER_1M / LLM_PRICE_OUTPUT_PER_1M.",
     }
     return out
