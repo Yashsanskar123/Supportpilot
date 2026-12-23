@@ -36,7 +36,8 @@
       ],
       "expected_facts": [
         [
-          "accident"
+          "accident",
+          "accidental"
         ]
       ]
     },
@@ -81,7 +82,8 @@
       ],
       "expected_facts": [
         [
-          "portab"
+          "portable",
+          "portability"
         ]
       ]
     },

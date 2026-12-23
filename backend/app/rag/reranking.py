@@ -59,7 +59,7 @@ def rerank(
 ) -> list[RetrievedChunk]:
     if len(chunks) < 2:
         return chunks
-    texts = [c.text for c in chunks]
+    texts = [f"{c.section}\n{c.text}" if c.section else c.text for c in chunks]
     if method == "cross_encoder":
         model = _get_cross_encoder(cross_encoder_model)
         scores = [float(s) for s in model.predict([(query, t) for t in texts])]

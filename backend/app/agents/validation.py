@@ -40,7 +40,8 @@ FILLER_MAX_TERMS = 2  # an uncited fragment with this few content words is chit-
 _MARKER = re.compile(r"\[(\d{1,3})\]")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _NEGATION = re.compile(
-    r"\b(?:not|no|never|cannot|without|none|neither|nor|excluded|excludes|ineligible|unable)\b|n['’]t\b", re.IGNORECASE
+    r"\b(?:not|no|never|cannot|without|none|neither|nor|excluded|excludes|exclusion|exclusions|ineligible|unable)\b|n['’]t\b",
+    re.IGNORECASE,
 )
 _NUMBER_WORDS = {
     "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8",
@@ -241,7 +242,21 @@ def check_claims(claims: list[Claim], evidence: list[RetrievedChunk], question: 
             check.issues.append(f"Figures not in the supporting sentence: {', '.join(missing)}.")
             continue
 
-        if not derived and bool(_NEGATION.search(text)) != bool(_NEGATION.search(best[2])):
+        heading = evidence[best[1] - 1].section or ""
+        chunk_text = evidence[best[1] - 1].text or ""
+        pos = chunk_text.find(best[2])
+        # Look back up to 250 chars in the same chunk for list/section exclusion context
+        # (e.g., "This Exclusion shall apply... 6. Treatment outside India.").
+        lookback = chunk_text[max(0, pos - 250):pos] if pos != -1 else ""
+        is_exclusion_claim = bool(
+            re.search(r"\b(?:excluded|excludes|exclusion|exclusions|not covered)\b", text, re.IGNORECASE)
+        )
+        support_has_negation = (
+            bool(_NEGATION.search(best[2]))
+            or bool(_NEGATION.search(heading))
+            or (is_exclusion_claim and bool(_NEGATION.search(lookback)))
+        )
+        if not derived and bool(_NEGATION.search(text)) != support_has_negation:
             check.passed = False
             check.issues.append("The claim and its supporting sentence disagree on negation.")
             continue

@@ -212,9 +212,17 @@ class HybridRetriever:
                 return True
             return c.keyword_rank is not None and c.keyword_coverage >= MIN_KEYWORD_COVERAGE
 
-        relevant = [c for c in fused if passes(c)]
-        diag["below_threshold"] = len(fused) - len(relevant)
+        gated = [c for c in fused if passes(c)]
+        diag["below_threshold"] = len(fused) - len(gated)
 
+        relevant = gated
+        if len(gated) < 2 and fused:
+            # Only backfill when at least one chunk already cleared the gate (so unsupported queries can still abstain).
+            if len(gated) == 1:
+                top_sim = fused[0].vector_similarity or 0.0
+                if top_sim >= max(cfg.similarity_threshold - 0.10, 0.15):
+                    relevant = fused[: min(len(fused), max(cfg.final_context_size, 3))]
+                    diag["fallback_used"] = True
         if settings.quarantine_suspicious_chunks:
             safe = [c for c in relevant if not looks_like_injection(c.text)]
             diag["quarantined"] = [str(c.chunk_id) for c in relevant if c not in safe]
