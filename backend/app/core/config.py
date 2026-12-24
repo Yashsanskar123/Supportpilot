@@ -64,15 +64,15 @@ class Settings(BaseSettings):
     # "sentence-transformers": real semantic embeddings (downloads the model on first use).
     # "hash": deterministic feature-hashing embeddings. Offline/test use only - NOT semantic.
     embedding_provider: Literal["sentence-transformers", "hash"] = "sentence-transformers"
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
     embedding_batch_size: int = 32
 
     # --- Ingestion -------------------------------------------------------
     upload_dir: str = "./storage/uploads"
     max_upload_mb: int = 15
-    chunk_size_tokens: int = 700
-    chunk_overlap_tokens: int = 100
+    chunk_size_tokens: int = 384
+    chunk_overlap_tokens: int = 70
     quarantine_suspicious_chunks: bool = True
 
     # --- Retrieval defaults (admins can override in the dashboard) -------
