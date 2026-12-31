@@ -45,15 +45,8 @@ services:
 
 volumes:
   pgdata:
-    external: true
-    name: supportpilot_pgdata
-
   uploads:
-    external: true
-    name: supportpilot_uploads
-
   hfcache:
-    external: true
-    name: supportpilot_hfcache
-
   ollama:
+
+  
