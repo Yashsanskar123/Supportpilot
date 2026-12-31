@@ -31,7 +31,9 @@ from sqlalchemy.orm import Session
 from app.agents.graph import run_agent
 from app.agents.state import AgentDeps
 from app.core.config import get_settings
-from app.core.exceptions import ProviderError, RateLimitError
+from pydantic import ValidationError as PydanticValidationError
+
+from app.core.exceptions import ProviderError, RateLimitError, ValidationFailed
 from app.db.models import Document, DocumentStatus
 from app.evaluation import metrics as m
 from app.evaluation.dataset import EvalCase, EvalDataset
@@ -143,6 +145,19 @@ def _apply_judge(row: dict[str, Any], outcome: JudgeOutcome) -> None:
     row["judge_unsupported_claims"] = outcome.unsupported_claims if outcome.status == "ok" else []
 
 
+def apply_retrieval_overrides(cfg: RetrievalConfig, overrides: dict[str, Any] | None) -> RetrievalConfig:
+    """The saved retrieval settings with some fields replaced for ONE run. Unknown or invalid fields are refused."""
+    if not overrides:
+        return cfg
+    unknown = sorted(set(overrides) - set(RetrievalConfig.model_fields))
+    if unknown:
+        raise ValidationFailed(f"Unknown retrieval setting(s): {', '.join(unknown)}.")
+    try:
+        return RetrievalConfig(**{**cfg.model_dump(), **overrides})
+    except PydanticValidationError as exc:
+        raise ValidationFailed(f"Invalid retrieval override: {exc.errors()[0]['loc'][0]}: {exc.errors()[0]['msg']}.") from exc
+
+
 def pace_llm(llm: LLMProvider, on_wait: Callable[[float, str], None] | None = None) -> LLMProvider:
     """Wrap a rate-limited remote provider so evaluation paces itself. Local / scripted providers are left alone."""
     if isinstance(llm, ThrottledLLM) or llm.name != "groq":
@@ -187,15 +202,15 @@ def run_evaluation(
     on_wait: Callable[[float, str], None] | None = None,
     keep: dict[str, dict[str, Any]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    retrieval_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``keep``: finished rows from an earlier attempt of the same run (case id -> row). Those questions are not
     run again, so a run cut short by a daily quota can be finished later without paying for them twice."""
     settings = get_settings()
     assistant = get_assistant_settings(db)
-    cfg = get_retrieval_config(assistant).model_copy(
-        update={"max_context_tokens": 3000
-        }
-    )
+    # Evaluation measures what live chat does, so it uses the same saved retrieval settings. An experiment overrides
+    # specific fields EXPLICITLY; the overrides are recorded in the run and shown on the results page.
+    cfg = apply_retrieval_overrides(get_retrieval_config(assistant), retrieval_overrides)
     embedder = get_embedder()
     # Only this dataset's own documents are searched, so other uploaded material (another company's policy) cannot
     # leak into the answers or skew the metrics. No documents listed = search everything.
@@ -354,7 +369,8 @@ def run_evaluation(
     return {
         "dataset": dataset.name,
         "config": {
-            "retrieval": cfg.model_dump(), "with_generation": with_generation, "judge": use_judge,
+            "retrieval": cfg.model_dump(), "retrieval_overrides": retrieval_overrides or {},
+            "with_generation": with_generation, "judge": use_judge,
             "fact_match": m.FACT_MATCH_VERSION,
             "embedding": embedder.name, "llm": f"{llm.name}/{llm.model}" if with_generation else None,
         },

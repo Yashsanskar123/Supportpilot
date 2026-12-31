@@ -47,6 +47,7 @@ def make_validate_answer(deps: AgentDeps):
 
         # Inferred claims must be confirmed by a second, strict model call (only when there are any).
         verdicts: dict[int, str] = {}
+        verifier_error: str | None = None
         pending = [(i, c) for i, c in enumerate(checks) if c.passed and c.needs_verification]
         if pending and settings.claim_verification:
             numbered = []
@@ -64,8 +65,9 @@ def make_validate_answer(deps: AgentDeps):
                 )
                 update.update(add_usage(state, response))
                 verdicts = {v.id: v.verdict.strip().lower() for v in result.verdicts}
-            except (LLMOutputError, ProviderError):
-                logger.warning("Claim verification unavailable; inferred claims will not be delivered")
+            except (LLMOutputError, ProviderError) as exc:
+                verifier_error = f"The claim verifier could not run: {exc.message}"
+                logger.warning("%s Unverified claims will not be delivered", verifier_error)
 
         # If the customer asked for a remedy (refund, replacement...) the evidence never mentions, the answer must
         # say the documents are silent on it, even if the model only wrote about something nearby.
@@ -80,6 +82,9 @@ def make_validate_answer(deps: AgentDeps):
             verdicts=verdicts,
             verification_enabled=settings.claim_verification,
         )
+
+        if verifier_error and not result.passed:
+            result.issues.append(verifier_error)
 
         dropped_issues: list[str] = []
         exhausted = int(state.get("generation_attempts", 1)) >= settings.max_generation_attempts

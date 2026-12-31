@@ -18,6 +18,11 @@ class RetrievalConfig(BaseModel):
     reranker: str = Field("bm25", pattern="^(bm25|cross_encoder)$")
     max_context_tokens: int = Field(3000, ge=200, le=16000)
     rrf_k: int = Field(60, ge=1, le=1000)
+    # Cross-encoder reranking only. The fused top `rerank_pool` candidates are all scored (even ones the cosine /
+    # keyword gate would drop), and a candidate whose score is at least `rerank_admit_score` is admitted. None =
+    # the reranker only reorders what the gate let through. Calibrate with `python -m app.cli retrieval-explain`.
+    rerank_pool: int = Field(30, ge=2, le=100)
+    rerank_admit_score: float | None = Field(2.0, ge=-20.0, le=20.0)
 
 
 @dataclass

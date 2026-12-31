@@ -7,7 +7,11 @@ import re
 import httpx
 
 from app.core.exceptions import ProviderError, RateLimitError
-from app.providers.llm.base import LLMMessage, LLMProvider, LLMResponse, TokenUsage
+from app.providers.llm.base import LLMMessage, LLMOutputError, LLMProvider, LLMResponse, TokenUsage
+
+# Reasoning tokens count against max_tokens. Without extra room, a small structured call can run out before the
+# JSON is written, which Groq reports as HTTP 400 json_validate_failed.
+REASONING_HEADROOM_TOKENS = 1000
 
 
 _DURATION = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?")
@@ -58,6 +62,9 @@ class GroqProvider(LLMProvider):
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
+        if "gpt-oss" in self.model:
+            payload["reasoning_effort"] = "low"
+            payload["max_tokens"] = max_tokens + REASONING_HEADROOM_TOKENS
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         try:
@@ -84,8 +91,14 @@ class GroqProvider(LLMProvider):
                 daily_limit=daily,
             )
         if r.status_code >= 400:
-            # Do not echo the full body: it can contain request content.
-            raise ProviderError(f"Groq returned HTTP {r.status_code}.")
+            # Do not echo the full body: it can contain request content. The short error code is safe.
+            try:
+                code = str(r.json()["error"]["code"])[:60]
+            except (ValueError, KeyError, TypeError):
+                code = ""
+            if code == "json_validate_failed":
+                raise LLMOutputError("Groq could not produce valid JSON (json_validate_failed).")
+            raise ProviderError(f"Groq returned HTTP {r.status_code}{f' ({code})' if code else ''}.")
         data = r.json()
         try:
             text = data["choices"][0]["message"]["content"] or ""
