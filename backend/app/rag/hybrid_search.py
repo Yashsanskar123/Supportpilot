@@ -168,7 +168,7 @@ class HybridRetriever:
         return out
 
     # ------------------------------------------------------------------ main entry point
-    def retrieve(self, query: str, config: RetrievalConfig | None = None) -> RetrievalResult:
+    def retrieve(self, query: str, config: RetrievalConfig | None = None, *, trace: bool = False) -> RetrievalResult:
         settings = get_settings()
         cfg = config or RetrievalConfig()
         normalized = normalize_query(query)
@@ -215,14 +215,27 @@ class HybridRetriever:
         gated = [c for c in fused if passes(c)]
         diag["below_threshold"] = len(fused) - len(gated)
 
-        relevant = gated
-        if len(gated) < 2 and fused:
-            # Only backfill when at least one chunk already cleared the gate (so unsupported queries can still abstain).
-            if len(gated) == 1:
-                top_sim = fused[0].vector_similarity or 0.0
-                if top_sim >= max(cfg.similarity_threshold - 0.10, 0.15):
-                    relevant = fused[: min(len(fused), max(cfg.final_context_size, 3))]
-                    diag["fallback_used"] = True
+        if cfg.rerank_enabled and cfg.reranker == "cross_encoder":
+            # The gate judges a passage by weak signals: the cosine of the whole passage and how many query words
+            # it shares. A clause worded differently from the question ("Room, Board & Nursing" for "room rent") fails
+            # both, so it was dropped BEFORE the cross-encoder, the one component that reads question and passage
+            # together, ever saw it. So the cross-encoder scores the top fused candidates first; a passage is admitted
+            # if the gate passed it (nothing the old pipeline admitted is lost) OR the cross-encoder is confident.
+            pool = fused[: cfg.rerank_pool]
+            scored = rerank(normalized, pool, "cross_encoder", settings.reranker_model)
+            gate_ids = {c.chunk_id for c in gated}
+            admit = cfg.rerank_admit_score
+            relevant = [
+                c for c in scored
+                if c.chunk_id in gate_ids or (admit is not None and c.rerank_score is not None and c.rerank_score >= admit)
+            ]
+            in_pool = {c.chunk_id for c in pool}
+            relevant += [c for c in gated if c.chunk_id not in in_pool]  # gate-passers beyond the pool keep their place
+            diag["admitted_by_reranker"] = sum(1 for c in relevant if c.chunk_id not in gate_ids)
+            diag["reranked_with"] = "cross_encoder"
+        else:
+            relevant = gated
+
         if settings.quarantine_suspicious_chunks:
             safe = [c for c in relevant if not looks_like_injection(c.text)]
             diag["quarantined"] = [str(c.chunk_id) for c in relevant if c not in safe]
@@ -230,10 +243,11 @@ class HybridRetriever:
                 logger.warning("Quarantined %d chunk(s) with injection-like content", len(diag["quarantined"]))
             relevant = safe
 
-        if cfg.rerank_enabled and relevant:
+        if cfg.rerank_enabled and cfg.reranker != "cross_encoder" and relevant:
             relevant = rerank(normalized, relevant, cfg.reranker, settings.reranker_model)
             diag["reranked_with"] = cfg.reranker
 
+        admitted = list(relevant)
         relevant, removed = dedupe(relevant)
         diag["duplicates_removed"] = removed
 
@@ -250,6 +264,18 @@ class HybridRetriever:
         for position, c in enumerate(selected, start=1):
             c.final_rank = position
         result.chunks = selected
+        if trace:
+            admitted_ids, selected_ids, gate_ids_all = {c.chunk_id for c in admitted}, {c.chunk_id for c in selected}, {c.chunk_id for c in gated}
+            diag["trace"] = [
+                {
+                    "chunk_id": str(c.chunk_id), "page": c.page_number, "section": c.section, "tokens": c.token_count,
+                    "vector_rank": c.vector_rank, "vector_similarity": c.vector_similarity,
+                    "keyword_rank": c.keyword_rank, "keyword_coverage": c.keyword_coverage if c.keyword_rank else None,
+                    "rrf": c.rrf_score, "passes_gate": c.chunk_id in gate_ids_all, "rerank_score": c.rerank_score,
+                    "admitted": c.chunk_id in admitted_ids, "selected": c.chunk_id in selected_ids, "text": c.text,
+                }
+                for c in fused
+            ]
         diag["context_tokens"] = used_tokens
         diag["selected"] = len(selected)
         if not selected:

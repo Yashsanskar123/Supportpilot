@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel
@@ -21,6 +22,8 @@ class RunRequest(BaseModel):
     dataset: str = "sample"
     with_generation: bool = True
     judge: bool = False
+    # Optional, for experiments: retrieval settings replaced for this run only (recorded and shown on the results).
+    retrieval_overrides: dict[str, Any] | None = None
 
 
 def _summary(r: EvalRun) -> dict:
@@ -52,7 +55,7 @@ def runs(db: Session = Depends(get_db)):
 
 @router.post("/runs", status_code=202)
 def start(body: RunRequest, background: BackgroundTasks, db: Session = Depends(get_db)):
-    run = svc.start_run(db, body.dataset.removesuffix("_dataset"), body.with_generation, body.judge)
+    run = svc.start_run(db, body.dataset.removesuffix("_dataset"), body.with_generation, body.judge, body.retrieval_overrides)
     background.add_task(svc.execute_run_background, run.id)
     return _summary(run)
 

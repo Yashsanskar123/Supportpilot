@@ -47,9 +47,17 @@ def get_dataset(name: str) -> EvalDataset:
     return load_dataset(datasets[name])
 
 
-def start_run(db: Session, dataset_name: str, with_generation: bool, use_judge: bool) -> EvalRun:
+def start_run(db: Session, dataset_name: str, with_generation: bool, use_judge: bool, retrieval_overrides: dict | None = None) -> EvalRun:
     get_dataset(dataset_name)  # validates the name
-    run = EvalRun(status="running", dataset_name=dataset_name, config={"with_generation": with_generation, "judge": use_judge})
+    if retrieval_overrides:
+        from app.rag.types import RetrievalConfig
+        from app.core.exceptions import ValidationFailed
+
+        unknown = sorted(set(retrieval_overrides) - set(RetrievalConfig.model_fields))
+        if unknown:  # refuse now, not minutes later inside the background task
+            raise ValidationFailed(f"Unknown retrieval setting(s): {', '.join(unknown)}.")
+    run = EvalRun(status="running", dataset_name=dataset_name,
+                  config={"with_generation": with_generation, "judge": use_judge, "retrieval_overrides": retrieval_overrides or {}})
     db.add(run)
     db.commit()
     return run
@@ -216,6 +224,7 @@ def execute_run_background(run_id: uuid.UUID) -> None:
                 report = run_evaluation(db, get_dataset(run.dataset_name),
                                         with_generation=base_config.get("with_generation", True), use_judge=base_config.get("judge", False),
                                         on_progress=save_progress, on_wait=note_wait, keep=keep,
+                                        retrieval_overrides=base_config.get("retrieval_overrides") or None,
                                         is_cancelled=is_cancelled)
                 run.config = report["config"] | {
                     "missing_documents": report["missing_documents"],

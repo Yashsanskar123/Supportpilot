@@ -223,6 +223,11 @@ function RunDetail({ run }: { run: NonNullable<ReturnType<typeof useEvalRun>["da
           <InlineError error={resume.error} />
         </div>
       )}
+      {Object.keys(run.config.retrieval_overrides ?? {}).length > 0 && (
+        <Notice tone="bad">
+          Experiment: this run used retrieval settings that differ from the saved ones ({Object.entries(run.config.retrieval_overrides ?? {}).map(([k, v]) => `${k} = ${String(v)}`).join(", ")}). It does not describe live chat.
+        </Notice>
+      )}
       {missing.length > 0 && <Notice tone="bad">This run was missing {missing.length} dataset document(s): {missing.join(", ")}. Scores are not representative.</Notice>}
 
       <section>

@@ -296,6 +296,7 @@ export interface EvalRunSummary {
   config: Record<string, unknown> & {
     missing_documents?: string[];
     rate_limit_retries?: number;
+    retrieval_overrides?: Record<string, unknown>;
     progress?: { done: number; total: number; waiting_s?: number; waiting_reason?: string };
   };
   metrics: EvalMetrics | null;

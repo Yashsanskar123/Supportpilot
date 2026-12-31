@@ -74,6 +74,13 @@ class SentenceTransformerEmbedder(EmbeddingProvider):
                         )
         return self._model
 
+    @property
+    def max_window(self) -> int | None:
+        return int(self._load().max_seq_length)  # all-MiniLM-L6-v2: 256 word pieces; longer input is truncated
+
+    def window_tokens(self, text: str) -> int | None:
+        return len(self._load().tokenizer(text, add_special_tokens=False)["input_ids"])
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []

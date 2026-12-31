@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     retrieval_reranker: Literal["bm25", "cross_encoder"] = "bm25"
     retrieval_max_context_tokens: int = 3000
     retrieval_rrf_k: int = 60
+    retrieval_rerank_pool: int = 30
+    retrieval_rerank_admit_score: float = 2.0  # set 20 to switch admission off (the reranker then only reorders)
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     # --- Rate limiting (in-memory, single process) -----------------------

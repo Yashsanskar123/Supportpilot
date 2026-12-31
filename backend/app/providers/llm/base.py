@@ -93,7 +93,12 @@ class LLMProvider(ABC):
         self, messages: list[LLMMessage], schema: type[T], *, max_tokens: int = 600
     ) -> tuple[T, LLMResponse]:
         """Structured output: JSON mode + pydantic validation, with one repair retry."""
-        response = self.complete(messages, json_mode=True, max_tokens=max_tokens, temperature=0.0)
+        try:
+            response = self.complete(messages, json_mode=True, max_tokens=max_tokens, temperature=0.0)
+        except LLMOutputError:
+            logger.warning("Provider rejected the JSON output; retrying once with a larger token budget")
+            max_tokens *= 2
+            response = self.complete(messages, json_mode=True, max_tokens=max_tokens, temperature=0.0)
         try:
             return schema.model_validate(_extract_json(response.text)), response
         except (json.JSONDecodeError, ValidationError) as first_error:

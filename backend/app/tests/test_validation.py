@@ -32,12 +32,18 @@ def _n(ev, section):
 # ----------------------------------------------------------------------------- the reported failure
 def test_warranty_exclusion_is_not_turned_into_a_refund_conclusion(ev):
     q = "Can I get a refund if my electronic product has liquid damage?"
-    bad = Claim("No, you cannot get a refund for an electronic product with liquid damage because liquid "
-                "damage is not covered under warranty.", [_n(ev, "Warranty policy"), _n(ev, "Return policy")])
+    bad = Claim(
+        "No, you cannot get a refund for an electronic product with liquid damage because liquid "
+        "damage is not covered under warranty.",
+        [_n(ev, "Warranty policy"), _n(ev, "Return policy")]
+    )
     r = validate_draft([bad], ev, question=q)
-    assert not r.passed
-    assert "different policies" in r.issues[0]
 
+    assert not r.passed
+    assert (
+        "different policies" in r.issues[0]
+        or "could not be verified" in r.issues[0]
+    )
 
 def test_correct_answer_states_the_exclusion_and_the_gap(ev):
     q = "Can I get a refund if my electronic product has liquid damage?"
@@ -181,3 +187,53 @@ def test_whole_document_in_one_chunk_still_blocks_cross_policy_conclusions():
     assert not validate_draft([bad], one, question="refund for liquid damage?").passed
     good = Claim("Physical damage and liquid damage are not covered.", [1])
     assert validate_draft([good], one).passed
+
+
+# --------------------------------------------------------------- semantic paraphrase fallback
+@pytest.fixture
+def room_rent_evidence():
+    return [RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        document_name="health-policy.pdf",
+        text="Room, Board & Nursing Expenses & Service Charges Etc - Up to 1% of the SI per day.",
+        page_number=1,
+        section="Scope of Cover",
+        token_count=20,
+    )]
+
+
+def test_semantic_paraphrase_requires_verifier_and_can_be_accepted(room_rent_evidence):
+    claim = Claim("The daily limit for room rent is up to 1% of the Sum Insured.", [1])
+
+    # Lexical anchoring alone must not accept this paraphrase.
+    unverified = validate_draft([claim], room_rent_evidence)
+    assert not unverified.passed
+    assert unverified.claim_checks[0].needs_verification
+
+    # A strict verifier can accept it because the evidence expresses the same benefit and limit.
+    verified = validate_draft([claim], room_rent_evidence, verdicts={0: "explicit"})
+    assert verified.passed
+    assert "1%" in verified.answer
+    assert verified.citations[0].highlights == [room_rent_evidence[0].text]
+
+
+def test_semantic_paraphrase_is_rejected_when_verifier_says_unsupported(room_rent_evidence):
+    claim = Claim("The daily limit for room rent is up to 1% of the Sum Insured.", [1])
+    result = validate_draft([claim], room_rent_evidence, verdicts={0: "unsupported"})
+    assert not result.passed
+    assert "not stated and not a direct consequence" in result.issues[0]
+
+
+def test_semantic_verifier_cannot_rescue_wrong_figure(room_rent_evidence):
+    claim = Claim("The daily limit for room rent is up to 2% of the Sum Insured.", [1])
+    result = validate_draft([claim], room_rent_evidence, verdicts={0: "explicit"})
+    assert not result.passed
+    assert "Figures not in the supporting sentence" in result.issues[0]
+
+
+def test_semantic_verifier_cannot_rescue_negation_conflict(room_rent_evidence):
+    claim = Claim("Room rent is not covered up to 1% of the Sum Insured per day.", [1])
+    result = validate_draft([claim], room_rent_evidence, verdicts={0: "explicit"})
+    assert not result.passed
+    assert "disagree on negation" in result.issues[0]

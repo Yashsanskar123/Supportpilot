@@ -28,7 +28,7 @@ from typing import Any
 
 from app.rag.citations import build_citation, normalize_markers, strip_markdown
 from app.rag.reranking import tokenize
-from app.rag.spans import candidate_spans, split_spans
+from app.rag.spans import candidate_spans, enclosing_bullet, split_spans
 from app.rag.types import Citation, RetrievedChunk
 
 MIN_CLAIM_COVERAGE = 0.6  # share of a stated claim's content words found in its anchoring sentence
@@ -40,9 +40,21 @@ FILLER_MAX_TERMS = 2  # an uncited fragment with this few content words is chit-
 _MARKER = re.compile(r"\[(\d{1,3})\]")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _NEGATION = re.compile(
-    r"\b(?:not|no|never|cannot|without|none|neither|nor|excluded|excludes|exclusion|exclusions|ineligible|unable)\b|n['’]t\b",
+    r"\b(?:not|no|never|cannot|without|none|neither|nor|excluded|excludes|ineligible|unable)\b|n['’]t\b", re.IGNORECASE
+)
+# Words that mark a list or heading as an EXCLUSIONS list. Deliberately NOT the generic negation words: "not" and "no"
+# appear every few lines in a policy, and treating any of them as "this is an exclusions list" lets a false
+# "X is excluded" claim pass.
+_EXCLUSION_MARKER = re.compile(
+    r"\b(?:exclusions?|excluded|excludes|not covered|not payable|not admissible|not eligible|(?:shall|will) not be liable)\b",
     re.IGNORECASE,
 )
+# A sentence that states an amount, limit or coverage is a benefit, not an exclusion-list item.
+_COVERAGE_CUE = re.compile(
+    r"\b(?:up\s*to|upto|limit(?:ed)?\s+(?:to|of)|reimburs\w*|payable|covered|covers?|sum insured)\b|%|\b(?:INR|Rs\.?|₹)",
+    re.IGNORECASE,
+)
+EXCLUSION_LOOKBACK_CHARS = 250
 _NUMBER_WORDS = {
     "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8",
     "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "twenty": "20", "thirty": "30", "sixty": "60",
@@ -173,6 +185,48 @@ def claims_from_text(answer: str) -> list[Claim]:
     return claims
 
 
+def _in_exclusion_list(chunk: RetrievedChunk, sentence: str) -> bool:
+    """True when ``sentence`` is an item of an exclusions list whose heading is not part of the sentence.
+
+    PDFs split "Exclusions" from its numbered items, so "6. Treatment outside India" reaches us without any
+    negation word. The list context is taken from the chunk's heading, or from an exclusion marker (not any
+    negation word) in the text just before the sentence. A sentence that states an amount or a coverage limit is
+    a benefit and never counts."""
+    if _COVERAGE_CUE.search(sentence) and not _EXCLUSION_MARKER.search(sentence):
+        return False
+    # Exclusion items are often bare ("6. Treatment outside India.") and the "not covered" sits elsewhere on the
+    # same list line. Benefits that state an amount have already returned above, so they are not affected.
+    line = enclosing_bullet(chunk.text or "", sentence)
+    if line and _NEGATION.search(line):
+        return True
+    if chunk.section and _EXCLUSION_MARKER.search(chunk.section):
+        return True
+    words = sentence.split()
+    if not words:
+        return False
+    located = re.search(r"\s+".join(re.escape(w) for w in words), chunk.text or "")
+    if located is None:
+        return False
+    before = chunk.text[max(0, located.start() - EXCLUSION_LOOKBACK_CHARS):located.start()]
+    return bool(_EXCLUSION_MARKER.search(before))
+
+
+def _figure_anchor(
+    terms: set[str], figures: set[str], sources: list[int], evidence: list[RetrievedChunk]
+) -> tuple[float, int, str] | None:
+    """The cited sentence that holds every figure of the claim and shares the most words with it, or None."""
+    if not figures:
+        return None
+    found: list[tuple[float, int, str]] = []
+    for n in sources:
+        context = _heading_terms(evidence[n - 1])
+        for span in candidate_spans(evidence[n - 1].text):
+            cov = _coverage(terms, span, context)
+            if cov > 0 and figures <= _numbers(span):
+                found.append((cov, n, span))
+    return max(found, key=lambda f: (f[0], -len(f[2])), default=None)
+
+
 # ------------------------------------------------------------------------------------ claim checking
 def check_claims(claims: list[Claim], evidence: list[RetrievedChunk], question: str = "") -> list[ClaimCheck]:
     """Deterministic per-claim checks. Does not call any model."""
@@ -228,13 +282,20 @@ def check_claims(claims: list[Claim], evidence: list[RetrievedChunk], question: 
             continue
         check.coverage, check.anchor_source, check.anchor_span = best
 
-        if check.coverage < floor:
-            check.passed = False
-            check.issues.append(
-                "No single sentence in the cited passages supports this claim; it may combine facts from "
-                "different policies or add information the documents do not state."
-            )
-            continue
+        # Low word overlap alone does not prove a claim wrong ("daily room rent limit" for "Room, Board & Nursing
+        # ... up to 1% per day"). Such a claim goes to the verifier ONLY when a cited sentence carries all of its
+        # figures and shares at least one of its words. Without that anchor it is rejected here, so a model call
+        # can never rescue a claim stitched together from different policies.
+        low_lexical_coverage = check.coverage < floor
+        if low_lexical_coverage:
+            anchor = _figure_anchor(terms, claim_numbers, valid, evidence)
+            if anchor is not None:
+                check.coverage, check.anchor_source, check.anchor_span = best = anchor
+                check.supporting[best[1]] = best[2]
+            elif claim_numbers <= _numbers(best[2]) | question_numbers:  # else the figure check below says why
+                check.passed = False
+                check.issues.append(f"This could not be verified: no one sentence of the cited passage says it (word overlap {check.coverage:.0%}).")
+                continue
 
         missing = sorted(n for n in claim_numbers if n not in _numbers(best[2]) | question_numbers)
         if missing:
@@ -242,26 +303,14 @@ def check_claims(claims: list[Claim], evidence: list[RetrievedChunk], question: 
             check.issues.append(f"Figures not in the supporting sentence: {', '.join(missing)}.")
             continue
 
-        heading = evidence[best[1] - 1].section or ""
-        chunk_text = evidence[best[1] - 1].text or ""
-        pos = chunk_text.find(best[2])
-        # Look back up to 250 chars in the same chunk for list/section exclusion context
-        # (e.g., "This Exclusion shall apply... 6. Treatment outside India.").
-        lookback = chunk_text[max(0, pos - 250):pos] if pos != -1 else ""
-        is_exclusion_claim = bool(
-            re.search(r"\b(?:excluded|excludes|exclusion|exclusions|not covered)\b", text, re.IGNORECASE)
-        )
-        support_has_negation = (
-            bool(_NEGATION.search(best[2]))
-            or bool(_NEGATION.search(heading))
-            or (is_exclusion_claim and bool(_NEGATION.search(lookback)))
-        )
+        chunk = evidence[best[1] - 1]
+        support_has_negation = bool(_NEGATION.search(best[2])) or _in_exclusion_list(chunk, best[2])
         if not derived and bool(_NEGATION.search(text)) != support_has_negation:
             check.passed = False
             check.issues.append("The claim and its supporting sentence disagree on negation.")
             continue
 
-        check.needs_verification = derived
+        check.needs_verification = derived or low_lexical_coverage
     return checks
 
 

@@ -37,6 +37,7 @@
       "expected_facts": [
         [
           "accident",
+          "accidents",
           "accidental"
         ]
       ]

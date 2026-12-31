@@ -17,7 +17,7 @@ from app.core.logging import configure_logging
 from app.core.security import hash_password
 from app.db.database import get_sessionmaker
 from app.db.models import User
-from app.providers.embeddings import warm_up_embedder
+from app.rag.warmup import warm_up_models
 from app.services.evaluation_service import recover_interrupted_evaluations
 from app.services.ingestion_service import recover_interrupted_documents
 from app.services.settings_service import get_assistant_settings
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
         logger.exception("Startup bootstrap failed - has `alembic upgrade head` been run?")
     if s.embedding_provider != "hash":
         # In the background: the API starts at once, and the first customer does not wait for the model to load.
-        threading.Thread(target=warm_up_embedder, name="embedder-warmup", daemon=True).start()
+        threading.Thread(target=warm_up_models, name="model-warmup", daemon=True).start()
     yield
 
 
