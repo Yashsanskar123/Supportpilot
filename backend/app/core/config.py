@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_SECRET = "change-me-to-a-long-random-string-at-least-32-chars"
@@ -91,6 +91,12 @@ class Settings(BaseSettings):
     # --- Rate limiting (in-memory, single process) -----------------------
     rate_limit_chat_per_minute: int = 30
     rate_limit_login_per_minute: int = 10
+
+    @field_validator("llm_price_input_per_1m", "llm_price_output_per_1m", mode="before")
+    @classmethod
+    def _blank_price_is_unset(cls, value: object) -> object:
+        # .env.example ships these as `NAME=`; an empty string must mean "not set", not a startup crash.
+        return None if isinstance(value, str) and not value.strip() else value
 
     @property
     def cors_origin_list(self) -> list[str]:

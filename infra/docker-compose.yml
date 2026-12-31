@@ -43,17 +43,18 @@ services:
     volumes: [ollama:/root/.ollama]
     ports: ["127.0.0.1:11434:11434"]
 
+# Data volumes are "external": `docker compose down -v` cannot delete them. scripts/setup.py creates them.
 volumes:
   pgdata:
     external: true
-    name: supportpilot_pgdata
+    name: ${PGDATA_VOLUME:-supportpilot_pgdata}
 
   uploads:
     external: true
-    name: supportpilot_uploads
+    name: ${UPLOADS_VOLUME:-supportpilot_uploads}
 
   hfcache:
     external: true
-    name: supportpilot_hfcache
+    name: ${HFCACHE_VOLUME:-supportpilot_hfcache}
 
   ollama:
